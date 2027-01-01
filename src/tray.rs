@@ -391,7 +391,7 @@ impl ksni::Tray for SpeakerTray {
                     select: Box::new(|this: &mut Self, idx, _| {
                         if let Some((mode, _)) = MODE_OPTIONS.get(idx) {
                             this.current_mode = (*mode).to_string();
-                            // TODO(wire): send_event(&this.tx, ...)
+                            send_event(&this.tx, AppEvent::ModeSelected((*mode).to_string()));
                         }
                     }),
                     options: mode_options,
@@ -419,7 +419,7 @@ impl ksni::Tray for SpeakerTray {
                     select: Box::new(|this: &mut Self, idx, _| {
                         if let Some((ms, _)) = SILENCE_FLUSH_OPTIONS.get(idx) {
                             this.current_silence_flush_ms = *ms;
-                            // TODO(wire): send_event(&this.tx, ...)
+                            send_event(&this.tx, AppEvent::SilenceFlushSelected(*ms));
                         }
                     }),
                     options: pause_options,
@@ -447,7 +447,7 @@ impl ksni::Tray for SpeakerTray {
                     select: Box::new(|this: &mut Self, idx, _| {
                         if let Some((rms, _)) = MIN_SPEECH_RMS_OPTIONS.get(idx) {
                             this.current_min_speech_rms = *rms;
-                            // TODO(wire): send_event(&this.tx, ...)
+                            send_event(&this.tx, AppEvent::MinSpeechRmsSelected(*rms));
                         }
                     }),
                     options: rms_options,
@@ -568,20 +568,6 @@ impl TrayHandle {
 ///
 /// Uses `assume_sni_available(true)` so it does not fail if the D-Bus/SNI host
 /// takes a few milliseconds to appear (e.g. at GNOME session startup).
-pub fn spawn_tray(
-    tx: mpsc::Sender<AppEvent>,
-    initial_lang: String,
-    lang_menu_enabled: bool,
-) -> Result<TrayHandle, String> {
-    let settings = TraySettings {
-        initial_lang,
-        lang_menu_enabled,
-        ..Default::default()
-    };
-    spawn_tray_with_settings(tx, settings)
-}
-
-/// Starts the `StatusNotifierItem` tray service using explicit initial settings.
 pub fn spawn_tray_with_settings(
     tx: mpsc::Sender<AppEvent>,
     settings: TraySettings,

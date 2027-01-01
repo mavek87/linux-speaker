@@ -25,6 +25,12 @@ pub enum AppEvent {
     SessionAborted,
     /// Live language selection from the tray menu (`"auto"`, `"it"`, `"en"`, `"es"`, `"pt"`).
     LanguageSelected(String),
+    /// Dictation mode selection from the tray menu (`"auto_flush"`, `"batch"`).
+    ModeSelected(String),
+    /// Silence flush pause threshold selection (milliseconds) from the tray menu.
+    SilenceFlushSelected(u32),
+    /// Minimum speech RMS selection from the tray menu.
+    MinSpeechRmsSelected(f32),
     /// Quit request (tray menu, SIGINT/SIGTERM).
     QuitRequested,
 }
@@ -208,6 +214,27 @@ mod tests {
         sm.handle(AppEvent::ToggleRequested);
         assert_eq!(sm.state, AppState::Transcribing);
         assert_eq!(sm.handle(AppEvent::SessionAborted), AppState::Transcribing);
+    }
+
+    #[test]
+    fn p1_setting_events_non_cambiano_stato() {
+        let events = [
+            AppEvent::ModeSelected("batch".into()),
+            AppEvent::SilenceFlushSelected(1200),
+            AppEvent::MinSpeechRmsSelected(0.015),
+        ];
+
+        for event in events.clone() {
+            let mut sm = StateMachine::new();
+            assert_eq!(sm.handle(event), AppState::Idle);
+        }
+
+        for event in events {
+            let mut sm = StateMachine::new();
+            sm.handle(AppEvent::ToggleRequested);
+            assert_eq!(sm.state, AppState::Recording);
+            assert_eq!(sm.handle(event), AppState::Recording);
+        }
     }
 
     #[test]
