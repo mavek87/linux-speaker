@@ -92,7 +92,7 @@ pub fn decode_wav_pcm16_to_f32(wav_bytes: &[u8]) -> Result<(Vec<f32>, u32), Stri
 
     let raw = pcm_bytes.ok_or_else(|| "chunk WAV 'data' mancante".to_string())?;
     let mut samples = Vec::with_capacity(raw.len() / 2);
-    for pair in raw.chunks_exact(2) {
+    for pair in raw.as_chunks::<2>().0 {
         let s = i16::from_le_bytes([pair[0], pair[1]]);
         samples.push(s as f32 / 32768.0);
     }

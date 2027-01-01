@@ -160,6 +160,7 @@ pub const LANGUAGE_OPTIONS: &[(&str, &str)] = &[
     ("it", "Italiano"),
     ("en", "English"),
     ("es", "Español"),
+    ("pt", "Português"),
 ];
 
 /// Ritorna etichetta e indice selezionato per il sottomenu "Lingua".
@@ -463,13 +464,13 @@ mod tests {
     }
 
     #[test]
-    fn icona_idle_arancione_con_s_bianca_centrata() {
+    fn icona_idle_verde_con_s_bianca_centrata() {
         let icon = render_icon_for_state(AppState::Idle);
         let (bg_r, bg_g, bg_b) = icon_color_for_state(AppState::Idle);
 
         let mut has_bg = false;
         let mut has_white = false;
-        for px in icon.data.chunks_exact(4) {
+        for px in icon.data.as_chunks::<4>().0 {
             let (a, r, g, b) = (px[0], px[1], px[2], px[3]);
             if a == 255 && (r, g, b) == (bg_r, bg_g, bg_b) {
                 has_bg = true;
@@ -525,6 +526,7 @@ mod tests {
         assert_eq!(language_menu_label_and_index("it"), ("Italiano", 1));
         assert_eq!(language_menu_label_and_index("EN"), ("English", 2));
         assert_eq!(language_menu_label_and_index("es"), ("Español", 3));
+        assert_eq!(language_menu_label_and_index("pt"), ("Português", 4));
         assert_eq!(language_menu_label_and_index("sconosciuta"), ("Auto", 0));
     }
 

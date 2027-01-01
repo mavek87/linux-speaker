@@ -107,21 +107,34 @@ impl TextInserter for DotoolTypeInserter {
                 )
             })?;
 
+        let mut write_err: Option<String> = None;
         if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(payload.as_bytes()).map_err(|e| {
-                format!(
+            if let Err(e) = stdin.write_all(payload.as_bytes()) {
+                write_err = Some(format!(
                     "scrittura stdin verso {} fallita: {e}",
                     self.dotool_client_bin.display()
-                )
-            })?;
+                ));
+            }
+            // Chiude il pipe verso il figlio anche in caso di errore.
+            drop(stdin);
         }
 
+        // Attende sempre il processo per raccogliere stderr ed evitare zombie.
         let output = child.wait_with_output().map_err(|e| {
             format!(
                 "attesa di {} fallita: {e}",
                 self.dotool_client_bin.display()
             )
         })?;
+
+        if let Some(err) = write_err {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stderr = stderr.trim();
+            if stderr.is_empty() {
+                return Err(err);
+            }
+            return Err(format!("{err}; stderr: {stderr}"));
+        }
 
         check_process_output(&self.dotool_client_bin, output)
     }

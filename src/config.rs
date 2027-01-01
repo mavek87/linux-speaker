@@ -6,8 +6,9 @@
 
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DictationMode {
+    #[default]
     AutoFlush,
     Batch,
 }
@@ -20,23 +21,12 @@ pub enum InserterBackend {
     Ydotool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SttBackend {
-    Parakeet,
+    #[cfg_attr(feature = "tinyasr", default)]
     TinyAsr,
-}
-
-impl Default for SttBackend {
-    fn default() -> Self {
-        #[cfg(feature = "tinyasr")]
-        {
-            Self::TinyAsr
-        }
-        #[cfg(not(feature = "tinyasr"))]
-        {
-            Self::Parakeet
-        }
-    }
+    #[cfg_attr(not(feature = "tinyasr"), default)]
+    Parakeet,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -93,7 +83,8 @@ pub struct Config {
     pub ydotool_client_bin: PathBuf,
     /// Modalità di dettatura.
     pub mode: DictationMode,
-    /// Backend STT selezionato (`parakeet` default o `tinyasr`).
+    /// Backend STT selezionato: default `tinyasr` se la feature omonima e attiva,
+    /// altrimenti `parakeet`.
     pub stt_backend: SttBackend,
     /// Percorso del modello TinyASR (.tzf).
     pub tinyasr_model_path: PathBuf,
@@ -105,12 +96,6 @@ pub struct Config {
     pub tinyasr_lang: String,
     /// Parametri del VAD per la modalita AutoFlush.
     pub vad: VadConfig,
-}
-
-impl Default for DictationMode {
-    fn default() -> Self {
-        Self::AutoFlush
-    }
 }
 
 impl Default for VadConfig {
@@ -455,7 +440,8 @@ pub fn parse_config_str(content: &str) -> (Config, Vec<String>) {
                 "parakeet" => cfg.stt_backend = SttBackend::Parakeet,
                 "tinyasr" => cfg.stt_backend = SttBackend::TinyAsr,
                 other => warnings.push(format!(
-                    "stt_backend = '{other}' non valido (attesi 'parakeet' | 'tinyasr'); uso default 'parakeet'"
+                    "stt_backend = '{other}' non valido (attesi 'parakeet' | 'tinyasr'); uso default {:?}",
+                    cfg.stt_backend
                 )),
             },
             "inserter_backend" => match value.to_ascii_lowercase().as_str() {
@@ -501,15 +487,14 @@ pub fn parse_config_str(content: &str) -> (Config, Vec<String>) {
             "start_snr_ratio" => parse_field(key, value, &mut cfg.vad.start_snr_ratio, &mut warnings),
             "stop_snr_ratio" => parse_field(key, value, &mut cfg.vad.stop_snr_ratio, &mut warnings),
             "adaptive_vad" | "vad_debug" => {
-                let bool_field = match value {
-                    "true" => Some(true),
-                    "false" => Some(false),
+                let parsed = match value {
+                    "true" => true,
+                    "false" => false,
                     other => {
                         warnings.push(format!("{key} = '{other}' non e un booleano (atteso true/false); uso default"));
                         continue;
                     }
                 };
-                let parsed = bool_field.expect("value checked above");
                 if key == "adaptive_vad" {
                     cfg.vad.adaptive_vad = parsed;
                 } else {
