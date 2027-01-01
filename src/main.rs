@@ -533,7 +533,7 @@ fn build_inserter(cfg: &Config) -> Result<(Box<dyn TextInserter>, &'static str),
 }
 
 struct AppContext<'a> {
-    cfg: &'a config::Config,
+    cfg: &'a mut config::Config,
     config_path: Option<&'a Path>,
     transcriber: &'a Arc<dyn Transcriber>,
     inserter: &'a dyn TextInserter,
@@ -696,11 +696,79 @@ fn handle_language_selected(ctx: &mut AppContext<'_>, lang: String) {
     }
 }
 
+fn handle_mode_selected(ctx: &mut AppContext<'_>, mode_str: String) {
+    let parsed = match mode_str.to_ascii_lowercase().as_str() {
+        "auto_flush" | "autoflush" => Some((DictationMode::AutoFlush, "auto_flush")),
+        "batch" => Some((DictationMode::Batch, "batch")),
+        _ => None,
+    };
+    let Some((mode, norm)) = parsed else {
+        let current = match ctx.cfg.mode {
+            DictationMode::AutoFlush => "auto_flush",
+            DictationMode::Batch => "batch",
+        };
+        eprintln!("[main] unknown dictation mode '{mode_str}', restoring '{current}'");
+        if let Some(handle) = ctx.tray_handle {
+            handle.update_mode(current);
+        }
+        return;
+    };
+
+    ctx.cfg.mode = mode;
+    eprintln!("[main] dictation mode updated to '{norm}' (applies on next recording)");
+    if let Err(err) = config::save_config_raw(ctx.config_path, "mode", &format!("\"{norm}\"")) {
+        eprintln!("[main] failed to save mode: {err}");
+    }
+    if let Some(handle) = ctx.tray_handle {
+        handle.update_mode(norm);
+    }
+}
+
+fn handle_silence_flush_selected(ctx: &mut AppContext<'_>, ms: u32) {
+    if ms == 0 {
+        eprintln!("[main] invalid silence_flush_ms 0, restoring tray value");
+        if let Some(handle) = ctx.tray_handle {
+            handle.update_silence_flush_ms(ctx.cfg.vad.silence_flush_ms);
+        }
+        return;
+    }
+
+    ctx.cfg.vad.silence_flush_ms = ms;
+    eprintln!("[main] silence_flush_ms updated to {ms} ms (applies on next recording)");
+    if let Err(err) = config::save_config_raw(ctx.config_path, "silence_flush_ms", &ms.to_string())
+    {
+        eprintln!("[main] failed to save silence_flush_ms: {err}");
+    }
+    if let Some(handle) = ctx.tray_handle {
+        handle.update_silence_flush_ms(ms);
+    }
+}
+
+fn handle_min_speech_rms_selected(ctx: &mut AppContext<'_>, rms: f32) {
+    if !(0.0001..=0.5).contains(&rms) {
+        eprintln!("[main] invalid min_speech_rms {rms:.3}, restoring tray value");
+        if let Some(handle) = ctx.tray_handle {
+            handle.update_min_speech_rms(ctx.cfg.vad.min_speech_rms);
+        }
+        return;
+    }
+
+    ctx.cfg.vad.min_speech_rms = rms;
+    eprintln!("[main] min_speech_rms updated to {rms:.3} (applies on next recording)");
+    if let Err(err) = config::save_config_raw(ctx.config_path, "min_speech_rms", &format!("{rms:.3}"))
+    {
+        eprintln!("[main] failed to save min_speech_rms: {err}");
+    }
+    if let Some(handle) = ctx.tray_handle {
+        handle.update_min_speech_rms(rms);
+    }
+}
+
 fn run() -> Result<(), String> {
     let _lock = InstanceLock::acquire(Path::new(LOCK_FILE_PATH))?;
 
     let config_path = config::default_config_path();
-    let cfg = config::load_config(config_path.as_deref());
+    let mut cfg = config::load_config(config_path.as_deref());
     let transcriber = build_transcriber(&cfg)?;
     let (inserter, inserter_name) = build_inserter(&cfg)?;
     eprintln!(
@@ -723,7 +791,19 @@ fn run() -> Result<(), String> {
 
     let mut current_lang = cfg.tinyasr_lang.clone();
     let lang_menu_enabled = cfg!(feature = "tinyasr") && cfg.stt_backend == SttBackend::TinyAsr;
-    let tray_handle = match tray::spawn_tray(tx.clone(), current_lang.clone(), lang_menu_enabled) {
+    let tray_handle = match tray::spawn_tray_with_settings(
+        tx.clone(),
+        tray::TraySettings {
+            initial_lang: current_lang.clone(),
+            lang_menu_enabled,
+            initial_mode: match cfg.mode {
+                DictationMode::AutoFlush => "auto_flush".to_string(),
+                DictationMode::Batch => "batch".to_string(),
+            },
+            initial_silence_flush_ms: cfg.vad.silence_flush_ms,
+            initial_min_speech_rms: cfg.vad.min_speech_rms,
+        },
+    ) {
         Ok(handle) => Some(handle),
         Err(err) => {
             eprintln!("[main] warning: tray icon not active: {err}");
@@ -748,7 +828,7 @@ fn run() -> Result<(), String> {
 
     {
         let mut ctx = AppContext {
-            cfg: &cfg,
+            cfg: &mut cfg,
             config_path: config_path.as_deref(),
             transcriber: &transcriber,
             inserter: &*inserter,
@@ -772,6 +852,11 @@ fn run() -> Result<(), String> {
                     let _ = ctx.sm.handle(AppEvent::SessionAborted);
                 }
                 AppEvent::LanguageSelected(lang) => handle_language_selected(&mut ctx, lang),
+                AppEvent::ModeSelected(mode) => handle_mode_selected(&mut ctx, mode),
+                AppEvent::SilenceFlushSelected(ms) => handle_silence_flush_selected(&mut ctx, ms),
+                AppEvent::MinSpeechRmsSelected(rms) => {
+                    handle_min_speech_rms_selected(&mut ctx, rms)
+                }
                 AppEvent::QuitRequested => {
                     eprintln!("[main] quit requested (current state: {:?})", ctx.sm.state);
                     let _ = ctx.sm.handle(AppEvent::QuitRequested);

@@ -271,6 +271,7 @@ pub fn set_config_raw_in_toml(content: &str, key: &str, raw_value: &str) -> Stri
 
 /// Updates (or adds if missing) a string key `key = "value"`
 /// preserving comments, order and all other lines of the TOML file.
+#[cfg(test)]
 pub fn set_config_key_in_toml(content: &str, key: &str, value: &str) -> String {
     set_config_raw_in_toml(content, key, &format!("\"{value}\""))
 }
