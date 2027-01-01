@@ -73,6 +73,6 @@ cargo test
 
 ## Documentation
 - [docs/adr/](docs/adr/) - Architectural decisions (ADRs)
-- [docs/design-auto-flush.md](docs/design-auto-flush.md) - `AutoFlush` / VAD pipeline design
-- [docs/poc-tinyasr.md](docs/poc-tinyasr.md) - `TinyASR` vs `parakeet-cli` POC and comparative benchmark
+- [docs/design/auto-flush.md](docs/design/auto-flush.md) - `AutoFlush` / VAD pipeline design
+- [docs/poc/tinyasr.md](docs/poc/tinyasr.md) - `TinyASR` vs `parakeet-cli` POC and comparative benchmark
 - [AGENTS.md](AGENTS.md) - Repository-specific rules for AI agents

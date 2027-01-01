@@ -2,7 +2,7 @@
 //!
 //! Single struct with `Default` + flat zero-dependency parser for
 //! `~/.config/linux-speaker/config.toml`.
-//! See MVP_SPEC.md section 2 and docs/design-auto-flush.md section 3.
+//! See MVP_SPEC.md section 2 and docs/design/auto-flush.md section 3.
 
 use std::path::{Path, PathBuf};
 
@@ -380,7 +380,7 @@ fn parse_path_field(
     }
 }
 
-/// Applies range constraints to `VadConfig` (docs/design-auto-flush.md section 3):
+/// Applies range constraints to `VadConfig` (docs/design/auto-flush.md section 3):
 /// each violation restores the field default and adds a warning.
 fn validate_and_fix(vad: &mut VadConfig, warnings: &mut Vec<String>) {
     let default = VadConfig::default();
@@ -434,7 +434,7 @@ fn validate_and_fix(vad: &mut VadConfig, warnings: &mut Vec<String>) {
     }
 }
 
-/// Flat zero-dependency parser for `config.toml` (docs/design-auto-flush.md section 3).
+/// Flat zero-dependency parser for `config.toml` (docs/design/auto-flush.md section 3).
 /// Starts from `Config::default()`, parses `key = value` lines ignoring blank
 /// lines, `# ...` comments (including inline) and `[...]` headers. Unknown keys
 /// or unparseable/out-of-range values keep the default and produce a warning.

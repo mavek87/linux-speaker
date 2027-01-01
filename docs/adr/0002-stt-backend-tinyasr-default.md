@@ -5,7 +5,7 @@
 
 ## Context
 The initial MVP used `parakeet-cli` on CPU (`-ng -t 8 -np`, model `ggml-parakeet-tdt-0.6b-v3-q8_0.bin`, ~638 MB): 0 MB VRAM, ~0.51 s on a short sentence (0.30 s load + 0.20 s inference), ~2.93 s on a 46.5 s monologue.
-The POC in [poc-tinyasr.md](../poc-tinyasr.md) later compared `dkaraush/tinyasr` (pure Rust, Apache-2.0, `en-es-it-pt.tzf` pack ~36 MB + `silero_vad.onnx` ~2.2 MB) with `parakeet-cli`.
+The POC in [poc/tinyasr.md](../poc/tinyasr.md) later compared `dkaraush/tinyasr` (pure Rust, Apache-2.0, `en-es-it-pt.tzf` pack ~36 MB + `silero_vad.onnx` ~2.2 MB) with `parakeet-cli`.
 
 ## Decision
 - Isolate each STT engine behind the `Transcriber` trait (`transcribe(wav_path) -> Result<String, String>`).

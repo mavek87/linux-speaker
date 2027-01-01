@@ -1,7 +1,7 @@
 //! Pure, deterministic RMS-based VAD (Voice Activity Detection) module.
 //!
 //! Zero I/O, zero threads, zero external dependencies: operates exclusively on `&[i16]`.
-//! See docs/design-auto-flush.md section 5.
+//! See docs/design/auto-flush.md section 5.
 
 use std::collections::VecDeque;
 
