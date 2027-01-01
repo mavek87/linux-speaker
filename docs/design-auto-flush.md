@@ -1,34 +1,34 @@
-# Design - Auto-flush sulle pause (VAD / RMS)
+# Design - Auto-flush on pauses (VAD / RMS)
 
-Documento di design prodotto dal Task 10 (`grill-me` chiuso con l'utente).
-Principi guida: **KISS, YAGNI, DRY, SoC**, **0 MB VRAM**, **0 MB RAM da fermo**, **zero nuove dipendenze Cargo**, testabilità completa in TDD con audio sintetico.
+Design document produced by Task 10 (`grill-me` closed with the user).
+Guiding principles: **KISS, YAGNI, DRY, SoC**, **0 MB VRAM**, **0 MB RAM at idle**, **zero new Cargo dependencies**, full TDD testability with synthetic audio.
 
-## 1. Obiettivo
-Permettere a `linux-speaker` di trascrivere e inserire il testo nel campo attivo **mentre l'utente parla**, facendo auto-flush sulle pause naturali (~0,9 s), mantenendo:
-- piena retrocompatibilità con la modalità `Batch` attuale come fallback configurabile;
-- `parakeet-cli` on-demand su CPU (`-ng -t 8 -np`, 0 MB VRAM, 0 MB RAM da fermo);
-- tutti i parametri facilmente modificabili da file esterno (`~/.config/linux-speaker/config.toml`) per fare tuning senza ricompilare.
+## 1. Goal
+Allow `linux-speaker` to transcribe and insert text into the active field **while the user speaks**, auto-flushing on natural pauses (~0.9 s), while maintaining:
+- full backwards compatibility with the current `Batch` mode as a configurable fallback;
+- on-demand `parakeet-cli` on CPU (`-ng -t 8 -np`, 0 MB VRAM, 0 MB RAM at idle);
+- all parameters easily editable from an external file (`~/.config/linux-speaker/config.toml`) for tuning without recompiling.
 
-## 2. Riepilogo delle decisioni (`grill-me`)
+## 2. Summary of decisions (`grill-me`)
 
-| # | Area | Decisione |
+| # | Area | Decision |
 |---|---|---|
-| 1 | Modalità operativa | `AutoFlush` come default + `Batch` mantenuto come fallback in `Config` |
-| 2 | Motore STT | `parakeet-cli` on-demand (niente `libparakeet.so` in questa fase) |
-| 3 | Cattura audio continua | `pw-record --raw --rate=16000 --channels=1 --format=s16 -` su `stdout` + encoder WAV 44 byte in Rust puro |
-| 4 | Pausa di flush | Default `900 ms`, configurabile da file esterno (`config.toml`) |
-| 5 | Rilevamento voce (VAD) | RMS su frame da `20 ms` con `noise_floor` adattivo (EMA) + isteresi (doppia soglia), con override da config |
-| 6 | Limiti segmenti e padding | `min_speech_ms = 400`, `pre_roll_ms = 300`, `post_roll_ms = 250`, `max_segment_ms = 20000` con **taglio smart** sul punto di minima energia negli ultimi ~2 s |
-| 7 | Concorrenza e tray | Coda FIFO bounded + singolo worker STT; tray resta `Recording` finché il microfono è aperto, passa a `Transcribing` allo stop finché svuota la coda, poi `Idle` |
-| 8 | Punteggiatura e spazi | Sanitizzazione leggera (`trim`, spazi interni collassati a 1, scarto segmenti senza caratteri alfanumerici); maiuscole lasciate a Parakeet |
-| 9 | Config e diagnostica | Parser puro zero-dep per `~/.config/linux-speaker/config.toml` + flag `vad_debug` per loggare RMS/soglie su stderr durante il tuning |
+| 1 | Operating mode | `AutoFlush` as default + `Batch` kept as fallback in `Config` |
+| 2 | STT engine | On-demand `parakeet-cli` (no `libparakeet.so` at this stage) |
+| 3 | Continuous audio capture | `pw-record --raw --rate=16000 --channels=1 --format=s16 -` on `stdout` + 44-byte WAV encoder in pure Rust |
+| 4 | Flush pause | Default `900 ms`, configurable from an external file (`config.toml`) |
+| 5 | Voice activity detection (VAD) | RMS on `20 ms` frames with adaptive `noise_floor` (EMA) + hysteresis (dual threshold), with config overrides |
+| 6 | Segment limits and padding | `min_speech_ms = 400`, `pre_roll_ms = 300`, `post_roll_ms = 250`, `max_segment_ms = 20000` with **smart cut** at the minimum-energy point in the last ~2 s |
+| 7 | Concurrency and tray | Bounded FIFO queue + single STT worker; tray stays `Recording` while the microphone is open, switches to `Transcribing` on stop until the queue drains, then `Idle` |
+| 8 | Punctuation and spaces | Light sanitization (`trim`, internal whitespace collapsed to 1, discard segments with no alphanumeric characters); capitalization left to Parakeet |
+| 9 | Config and diagnostics | Pure zero-dep parser for `~/.config/linux-speaker/config.toml` + `vad_debug` flag to log RMS/thresholds to stderr during tuning |
 
-## 3. Configurazione esterna (`config.toml`)
+## 3. External configuration (`config.toml`)
 
-Percorso: `$XDG_CONFIG_HOME/linux-speaker/config.toml` (fallback `$HOME/.config/linux-speaker/config.toml`).
-Se il file non esiste, l'app parte con `Config::default()`. Se una riga è malformata o fuori range, stampa un avviso chiaro su `stderr` e mantiene il valore di default per quel campo.
+Path: `$XDG_CONFIG_HOME/linux-speaker/config.toml` (fallback `$HOME/.config/linux-speaker/config.toml`).
+If the file does not exist, the app starts with `Config::default()`. If a line is malformed or out of range, it prints a clear warning to `stderr` and keeps the default value for that field.
 
-### Struct proposte in `src/config.rs`
+### Proposed structs in `src/config.rs`
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DictationMode {
@@ -38,42 +38,42 @@ pub enum DictationMode {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct VadConfig {
-    /// Durata del singolo frame PCM analizzato (ms). Default: 20.
+    /// Duration of a single analyzed PCM frame (ms). Default: 20.
     pub frame_ms: u32,
-    /// Silenzio continuo necessario per il flush del segmento (ms). Default: 900.
+    /// Continuous silence required to flush the segment (ms). Default: 900.
     pub silence_flush_ms: u32,
-    /// Durata minima di voce attiva per accettare un segmento (ms). Default: 400.
+    /// Minimum active voice duration to accept a segment (ms). Default: 400.
     pub min_speech_ms: u32,
-    /// Durata massima di un segmento prima del taglio forzato (ms). Default: 20000.
+    /// Maximum duration of a segment before forced cut (ms). Default: 20000.
     pub max_segment_ms: u32,
-    /// Finestra finale entro cui cercare il minimo di energia al taglio forzato (ms). Default: 2000.
+    /// Final window within which to look for the minimum energy at forced cut (ms). Default: 2000.
     pub smart_cut_window_ms: u32,
-    /// Audio conservato prima del trigger vocale per non tagliare la prima consonante (ms). Default: 300.
+    /// Audio kept before the voice trigger to avoid cutting the first consonant (ms). Default: 300.
     pub pre_roll_ms: u32,
-    /// Coda di silenzio conservata dopo la fine voce per non troncare l'ultima sillaba (ms). Default: 250.
+    /// Silence tail kept after voice ends to avoid truncating the last syllable (ms). Default: 250.
     pub post_roll_ms: u32,
-    /// Soglia RMS minima assoluta (0.0..=1.0) per considerare un frame come voce. Default: 0.012.
+    /// Absolute minimum RMS threshold (0.0..=1.0) to consider a frame as voice. Default: 0.012.
     pub min_speech_rms: f32,
-    /// Abilita stima adattiva del rumore di fondo. Default: true.
+    /// Enables adaptive background noise estimation. Default: true.
     pub adaptive_vad: bool,
-    /// Fattore EMA (0.0..=1.0) per aggiornare noise_floor in silenzio. Default: 0.05.
+    /// EMA factor (0.0..=1.0) to update noise_floor during silence. Default: 0.05.
     pub noise_floor_alpha: f32,
-    /// Moltiplicatore su noise_floor per aprire la voce (isteresi alta). Default: 2.5.
+    /// Multiplier on noise_floor to open voice (high hysteresis). Default: 2.5.
     pub start_snr_ratio: f32,
-    /// Moltiplicatore su noise_floor per mantenere la voce aperta (isteresi bassa). Default: 1.6.
+    /// Multiplier on noise_floor to keep voice open (low hysteresis). Default: 1.6.
     pub stop_snr_ratio: f32,
-    /// Capacità massima della coda FIFO tra cattura e worker STT. Default: 8.
+    /// Maximum capacity of the FIFO queue between capture and STT worker. Default: 8.
     pub max_queue_segments: usize,
-    /// Se true, stampa periodicamente su stderr RMS, noise_floor e stato VAD per il tuning. Default: false.
+    /// If true, periodically prints RMS, noise_floor and VAD state to stderr for tuning. Default: false.
     pub vad_debug: bool,
 }
 ```
 
-### Formato file `config.toml` (parser flat zero-dipendenze)
-Sintassi supportata: righe vuote, commenti `# ...`, coppie `chiave = valore` (con stringhe opzionalmente tra virgolette `"`). Nessuna sezione annidata obbligatoria (eventuali intestazioni `[vad]` vengono ignorate in modo tollerante).
+### `config.toml` file format (flat zero-dependency parser)
+Supported syntax: blank lines, `# ...` comments, `key = value` pairs (with strings optionally quoted with `"`). No mandatory nested sections (any `[vad]` headers are tolerated and ignored).
 
 ```toml
-# ~/.config/linux-speaker/config.toml (tutti i campi sono opzionali)
+# ~/.config/linux-speaker/config.toml (all fields are optional)
 mode = "auto_flush"          # "auto_flush" | "batch"
 silence_flush_ms = 900
 min_speech_ms = 400
@@ -90,195 +90,195 @@ max_queue_segments = 8
 vad_debug = false
 ```
 
-### Regole di validazione in `config.rs`
-- `frame_ms`: compreso in `10..=100` (deve dividere in modo pulito `sample_rate`, default `20 ms` = `320` campioni a `16000 Hz`).
-- `stop_snr_ratio <= start_snr_ratio` (se violato, ripristina i default e logga avviso).
+### Validation rules in `config.rs`
+- `frame_ms`: in `10..=100` (must divide `sample_rate` cleanly, default `20 ms` = `320` samples at `16000 Hz`).
+- `stop_snr_ratio <= start_snr_ratio` (if violated, restore defaults and log a warning).
 - `min_speech_ms < max_segment_ms`.
 - `smart_cut_window_ms <= max_segment_ms / 2`.
 - `min_speech_rms` in `0.0001..=0.5`, `noise_floor_alpha` in `0.001..=0.5`.
 - `max_queue_segments >= 1`.
 
-## 4. Architettura e flusso dati (SoC)
+## 4. Architecture and data flow (SoC)
 
 ```text
-                       [Modalità AutoFlush]
+                       [AutoFlush mode]
   pw-record --raw --rate=16000 --channels=1 --format=s16 -
-                             | (stdout PCM i16 LE, frame da 20 ms)
+                             | (PCM i16 LE stdout, 20 ms frames)
                              v
             +----------------------------------+
-            | Thread Capture + VadSegmenter    |
+            | Capture Thread + VadSegmenter    |
             | (src/audio.rs + src/vad.rs)      |
             +----------------------------------+
-                             | segmento pronto (Vec<i16>)
+                             | ready segment (Vec<i16>)
                              | -> write_wav_pcm16(/tmp/linux-speaker-seg-<seq>.wav)
                              v
             +----------------------------------+
-            | Coda FIFO bounded (sync_channel) |  (ordine garantito)
+            | Bounded FIFO queue (sync_channel) |  (order guaranteed)
             +----------------------------------+
                              |
                              v
             +----------------------------------+
-            | Singolo Worker STT               |
+            | Single STT Worker                |
             | ParakeetCliTranscriber           |
             | -> sanitize_segment_text()       |
-            | -> rimuove file WAV del segmento |
+            | -> removes segment WAV file      |
             +----------------------------------+
                              | AppEvent::SegmentTranscribed(Result<Option<String>, String>)
-                             | (oppure AppEvent::SessionDrained a fine coda)
+                             | (or AppEvent::SessionDrained at end of queue)
                              v
             +----------------------------------+
             | Main Event Loop (src/main.rs)    |
             | -> DotoolTypeInserter::insert()  |
-            | -> aggiorna StateMachine + Tray  |
+            | -> updates StateMachine + Tray   |
             +----------------------------------+
 ```
 
-### Ciclo di vita di una sessione Auto-flush
+### Auto-flush session lifecycle
 1. **`Idle` + `ToggleRequested` (`Scroll Lock`):**
-   - Avvia `StreamingAudioRecorder` + thread Capture/VAD + singolo worker STT sulla coda FIFO della sessione.
-   - Stato -> `Recording`, tray -> `Recording`.
-2. **Durante `Recording`:**
-   - Ogni volta che `VadSegmenter` chiude un segmento, il thread Capture scrive `/tmp/linux-speaker-seg-<session>-<seq>.wav` e lo invia nella coda FIFO.
-   - Se la coda è piena (`TrySendError::Full`), il segmento più recente attende o viene segnalato su `stderr` (scelta KISS: `send()` bloccante solo se serve backpressure moderata; meglio `try_send` con drop + warning solo in caso estremo di 8 segmenti arretrati, cioè > 1 minuto di parlato non ancora trascritto, così il thread audio non accumula ritardi su PipeWire).
-   - Il worker STT trascrive un segmento alla volta in ordine rigoroso FIFO, applica `sanitize_segment_text`, rimuove il WAV temporaneo del segmento e invia il testo al loop principale.
-   - Il loop principale chiama `inserter.insert(&text)`. La tray resta **`Recording`**.
-3. **`Recording` + `ToggleRequested` (2a pressione `Scroll Lock`):**
-   - Segnala lo stop al thread Capture (`StreamingAudioRecorder` riceve `SIGINT`, chiude lo stream).
-   - Il thread Capture invoca `vad.finish()`: se c'è un segmento residuo valido (`speech_ms >= min_speech_ms`), lo scrive e lo accoda nella FIFO, poi chiude il `Sender` della FIFO.
-   - Stato -> `Transcribing`, tray -> `Transcribing`.
-   - Il worker STT finisce di drenare gli eventuali segmenti rimasti in coda e, quando il canale FIFO si chiude (`RecvError`), invia `AppEvent::TranscriptionFinished(Ok(String::new()))` (o evento dedicato `SessionDrained`).
-   - Il loop principale riporta stato e tray a **`Idle`**.
-4. **`QuitRequested` (`Ctrl+C`, `SIGTERM`, menu `Esci`):**
-   - Interrompe subito cattura e worker, pulisce eventuali file `/tmp/linux-speaker-seg-*.wav` residui della sessione corrente ed esce pulitamente.
+   - Starts `StreamingAudioRecorder` + Capture/VAD thread + single STT worker on the session FIFO queue.
+   - State -> `Recording`, tray -> `Recording`.
+2. **During `Recording`:**
+   - Whenever `VadSegmenter` closes a segment, the Capture thread writes `/tmp/linux-speaker-seg-<session>-<seq>.wav` and sends it to the FIFO queue.
+   - If the queue is full (`TrySendError::Full`), the most recent segment waits or is reported on `stderr` (KISS choice: blocking `send()` only if moderate backpressure is needed; better `try_send` with drop + warning only in the extreme case of 8 segments queued, i.e. > 1 minute of speech not yet transcribed, so the audio thread does not accumulate latency on PipeWire).
+   - The STT worker transcribes one segment at a time in strict FIFO order, applies `sanitize_segment_text`, removes the segment's temporary WAV, and sends the text to the main loop.
+   - The main loop calls `inserter.insert(&text)`. The tray stays **`Recording`**.
+3. **`Recording` + `ToggleRequested` (2nd `Scroll Lock` press):**
+   - Signals stop to the Capture thread (`StreamingAudioRecorder` receives `SIGINT`, closes the stream).
+   - The Capture thread calls `vad.finish()`: if there is a valid residual segment (`speech_ms >= min_speech_ms`), it writes and enqueues it in the FIFO, then closes the FIFO `Sender`.
+   - State -> `Transcribing`, tray -> `Transcribing`.
+   - The STT worker finishes draining any remaining queued segments and, when the FIFO channel closes (`RecvError`), sends `AppEvent::TranscriptionFinished(Ok(String::new()))` (or a dedicated `SessionDrained` event).
+   - The main loop sets state and tray back to **`Idle`**.
+4. **`QuitRequested` (`Ctrl+C`, `SIGTERM`, `Quit` menu):**
+   - Immediately interrupts capture and worker, cleans up any residual `/tmp/linux-speaker-seg-*.wav` files from the current session, and exits cleanly.
 
-### Retrocompatibilità modalità `Batch`
-Quando `cfg.mode == DictationMode::Batch`, `src/main.rs` usa esattamente il percorso attuale (`AudioRecorder` + `spawn_transcription_worker`), invariato.
+### `Batch` mode backwards compatibility
+When `cfg.mode == DictationMode::Batch`, `src/main.rs` uses exactly the current path (`AudioRecorder` + `spawn_transcription_worker`), unchanged.
 
-## 5. Specifica del modulo puro `src/vad.rs`
+## 5. Specification of the pure `src/vad.rs` module
 
-Nessun I/O, nessun thread, nessuna chiamata OS: solo matematica e macchina a stati su slice `&[i16]`.
+No I/O, no threads, no OS calls: only math and a state machine over `&[i16]` slices.
 
-### 5.1 Calcolo RMS
+### 5.1 RMS calculation
 ```rust
 pub fn compute_rms(samples: &[i16]) -> f32
 ```
-- Se `samples.is_empty()` ritorna `0.0`.
-- Normalizza ciascun campione `s as f32 / 32768.0`, calcola `sqrt(sum_sq / samples.len() as f32)`.
+- If `samples.is_empty()` return `0.0`.
+- Normalize each sample as `s as f32 / 32768.0`, compute `sqrt(sum_sq / samples.len() as f32)`.
 
-### 5.2 Stima `noise_floor` e soglie con isteresi
-- All'inizio `noise_floor` viene inizializzato con il primo frame (clamped a `<= min_speech_rms` per evitare che parlare subito nel millisecondo 0 alzi artificialmente il rumore di fondo).
-- In stato `Silence`, ogni frame aggiorna `noise_floor = (1.0 - alpha) * noise_floor + alpha * rms`.
-- Soglie effettive:
-  - Se `adaptive_vad == true`:
+### 5.2 `noise_floor` estimation and hysteresis thresholds
+- Initially, `noise_floor` is initialized from the first frame (clamped to `<= min_speech_rms` to prevent speaking right at millisecond 0 from artificially raising the background noise).
+- In the `Silence` state, each frame updates `noise_floor = (1.0 - alpha) * noise_floor + alpha * rms`.
+- Effective thresholds:
+  - If `adaptive_vad == true`:
     - `start_th = (noise_floor * start_snr_ratio).max(min_speech_rms)`
     - `stop_th = (noise_floor * stop_snr_ratio).max(min_speech_rms * 0.6)`
-  - Se `adaptive_vad == false`:
+  - If `adaptive_vad == false`:
     - `start_th = min_speech_rms`
     - `stop_th = min_speech_rms * 0.6`
 
-### 5.3 Macchina a stati `VadSegmenter`
-API pubblica:
+### 5.3 `VadSegmenter` state machine
+Public API:
 ```rust
 pub struct VadSegmenter { ... }
 
 impl VadSegmenter {
     pub fn new(config: VadConfig, sample_rate: u32) -> Self;
-    /// Alimenta un frame PCM (lunghezza attesa: frame_samples).
-    /// Ritorna Some(Vec<i16>) quando un segmento è pronto per la trascrizione.
+    /// Feeds a PCM frame (expected length: frame_samples).
+    /// Returns Some(Vec<i16>) when a segment is ready for transcription.
     pub fn push_frame(&mut self, frame: &[i16]) -> Option<Vec<i16>>;
-    /// Chiude la sessione e restituisce l'eventuale segmento residuo valido.
+    /// Closes the session and returns any valid residual segment.
     pub fn finish(&mut self) -> Option<Vec<i16>>;
-    /// Telemetria leggera per vad_debug.
+    /// Lightweight telemetry for vad_debug.
     pub fn debug_snapshot(&self) -> VadDebugInfo;
 }
 ```
 
-Stati interni:
+Internal states:
 1. **`Silence`:**
-   - Mantiene un ring buffer circolare degli ultimi `pre_roll_frames` frame (`VecDeque<Vec<i16>>`).
-   - Aggiorna `noise_floor`.
-   - Se `rms >= start_th`:
-     - Passa a `Speaking`.
-     - Svuota il `pre_roll` nel buffer del segmento corrente (`segment_frames`) e accoda il frame corrente.
+   - Keeps a circular ring buffer of the last `pre_roll_frames` frames (`VecDeque<Vec<i16>>`).
+   - Updates `noise_floor`.
+   - If `rms >= start_th`:
+     - Transitions to `Speaking`.
+     - Flushes `pre_roll` into the current segment buffer (`segment_frames`) and appends the current frame.
      - `speech_frames = 1`, `trailing_silence_frames = 0`.
 2. **`Speaking`:**
-   - Accoda il frame in `segment_frames` e registra il suo `rms` in `segment_rms`.
-   - Se `rms < stop_th`:
-     - Passa a `TrailingSilence` (`trailing_silence_frames = 1`).
-   - Altrimenti:
+   - Appends the frame to `segment_frames` and records its `rms` in `segment_rms`.
+   - If `rms < stop_th`:
+     - Transitions to `TrailingSilence` (`trailing_silence_frames = 1`).
+   - Otherwise:
      - `speech_frames += 1`.
-   - Controllo limite massimo (`segment_frames.len() >= max_segment_frames`):
-     - Esegue **taglio smart**: cerca l'indice `cut_idx` con RMS minimo dentro la finestra finale `[len - smart_cut_window_frames .. len]`.
-     - Se `cut_idx` lascia almeno `min_speech_frames` nel primo pezzo, emette `segment_frames[..=cut_idx]` (appiattito in `Vec<i16>`) e mantiene `segment_frames[cut_idx + 1..]` come inizio del nuovo segmento (ricalcolando `speech_frames` sul residuo).
-     - Altrimenti emette l'intero buffer e torna a `Silence`.
+   - Maximum limit check (`segment_frames.len() >= max_segment_frames`):
+     - Performs **smart cut**: finds the index `cut_idx` with minimum RMS within the final window `[len - smart_cut_window_frames .. len]`.
+     - If `cut_idx` leaves at least `min_speech_frames` in the first piece, emits `segment_frames[..=cut_idx]` (flattened into `Vec<i16>`) and keeps `segment_frames[cut_idx + 1..]` as the start of the new segment (recomputing `speech_frames` on the remainder).
+     - Otherwise emits the whole buffer and returns to `Silence`.
 3. **`TrailingSilence`:**
-   - Accoda il frame in `segment_frames` e `segment_rms`.
-   - Se `rms >= start_th`:
-     - La voce è ripresa -> torna a `Speaking`, azzera `trailing_silence_frames`, `speech_frames += 1`.
-   - Altrimenti:
+   - Appends the frame to `segment_frames` and `segment_rms`.
+   - If `rms >= start_th`:
+     - Voice resumed -> back to `Speaking`, resets `trailing_silence_frames`, `speech_frames += 1`.
+   - Otherwise:
      - `trailing_silence_frames += 1`.
-     - Se `trailing_silence_frames >= silence_flush_frames`:
-       - Se `speech_frames >= min_speech_frames`:
-         - Rimuove i frame di silenzio in eccesso oltre `post_roll_frames` (mantiene solo `min(trailing_silence_frames, post_roll_frames)` frame dopo l'ultimo frame vocale).
-         - Emette il segmento (`Vec<i16>`), resetta il buffer e torna a `Silence`.
-       - Altrimenti (rumore breve / tosse):
-         - Scarta il buffer e torna a `Silence`.
-     - Controlla comunque `max_segment_frames` come in `Speaking`.
+     - If `trailing_silence_frames >= silence_flush_frames`:
+       - If `speech_frames >= min_speech_frames`:
+         - Removes excess silence frames beyond `post_roll_frames` (keeps only `min(trailing_silence_frames, post_roll_frames)` frames after the last voice frame).
+         - Emits the segment (`Vec<i16>`), resets the buffer, and returns to `Silence`.
+       - Otherwise (short noise / cough):
+         - Discards the buffer and returns to `Silence`.
+     - Still checks `max_segment_frames` as in `Speaking`.
 4. **`finish()`:**
-   - Se in `Speaking` o `TrailingSilence` e `speech_frames >= min_speech_frames`:
-     - Tronca eventuale silenzio finale oltre `post_roll_frames` ed emette il segmento.
-   - Altrimenti ritorna `None`.
+   - If in `Speaking` or `TrailingSilence` and `speech_frames >= min_speech_frames`:
+     - Truncates any trailing silence beyond `post_roll_frames` and emits the segment.
+   - Otherwise returns `None`.
 
-## 6. Cattura audio streaming ed encoder WAV (`src/audio.rs`)
+## 6. Streaming audio capture and WAV encoder (`src/audio.rs`)
 
-- **Logica pura (DRY e testabile):**
+- **Pure logic (DRY and testable):**
   - `pub fn build_pw_record_raw_args(sample_rate: u32) -> Vec<String>`:
     `["--raw", "--rate=16000", "--channels=1", "--format=s16", "-"]`.
   - `pub fn encode_wav_pcm16(samples: &[i16], sample_rate: u32) -> Vec<u8>`:
-    costruisce header RIFF/WAVE canonico da 44 byte (PCM format `1`, `1` canale, `16` bit/sample, byte rate `sample_rate * 2`) + campioni `i16` in little-endian.
+    builds a canonical 44-byte RIFF/WAVE header (PCM format `1`, `1` channel, `16` bits/sample, byte rate `sample_rate * 2`) + little-endian `i16` samples.
   - `pub fn write_wav_pcm16(path: &Path, samples: &[i16], sample_rate: u32) -> Result<(), String>`.
-- **Wrapper sottile OS:**
-  - `StreamingAudioRecorder`: avvia `pw-record` con `stdout(Stdio::piped())`, `stderr(Stdio::inherit())`.
-  - Metodo `read_frame(&mut self, buf: &mut [i16]) -> Result<bool, String>`: legge esattamente `buf.len() * 2` byte da `stdout` (`read_exact`), convertendo i byte LE in `i16`. Ritorna `Ok(false)` su EOF pulito (`UnexpectedEof` a fine stream).
-  - `stop()` / `Drop`: invia `SIGINT` (riuso di `send_sigint`) e fa `wait()` sul processo figlio.
+- **Thin OS wrapper:**
+  - `StreamingAudioRecorder`: starts `pw-record` with `stdout(Stdio::piped())`, `stderr(Stdio::inherit())`.
+  - Method `read_frame(&mut self, buf: &mut [i16]) -> Result<bool, String>`: reads exactly `buf.len() * 2` bytes from `stdout` (`read_exact`), converting LE bytes to `i16`. Returns `Ok(false)` on clean EOF (`UnexpectedEof` at end of stream).
+  - `stop()` / `Drop`: sends `SIGINT` (reusing `send_sigint`) and calls `wait()` on the child process.
 
-## 7. Sanitizzazione testo segmenti (`src/transcribe.rs`)
+## 7. Segment text sanitization (`src/transcribe.rs`)
 
-Funzione pura `pub fn sanitize_segment_text(raw: &str) -> Option<String>`:
-1. Applica `clean_transcript(raw)`.
-2. Sostituisce sequenze di whitespace (spazi, `\n`, `\t`, `\r`) con un singolo spazio `' '` e fa `trim()`.
-3. Se la stringa risultante è vuota o non contiene alcun carattere alfanumerico (`!s.chars().any(|c| c.is_alphanumeric())`), ritorna `None` (evita di digitare `.` o `,` isolati).
-4. Altrimenti ritorna `Some(s)`. Non modifica maiuscole o punteggiatura interna.
+Pure function `pub fn sanitize_segment_text(raw: &str) -> Option<String>`:
+1. Applies `clean_transcript(raw)`.
+2. Replaces whitespace sequences (spaces, `\n`, `\t`, `\r`) with a single `' '` space and calls `trim()`.
+3. If the resulting string is empty or contains no alphanumeric character (`!s.chars().any(|c| c.is_alphanumeric())`), returns `None` (avoids typing isolated `.` or `,`).
+4. Otherwise returns `Some(s)`. Never alters capitalization or internal punctuation.
 
-## 8. Strategia TDD (audio sintetico in memoria)
+## 8. TDD strategy (synthetic in-memory audio)
 
-Tutti i test unitari girano con `cargo test` senza microfono, PipeWire, `/dev/input`, `parakeet-cli` o `dotoolc`:
-- **`config::tests`:** default `AutoFlush` + `VadConfig`, parsing TOML valido completo e parziale, commenti e righe vuote, chiavi sconosciute ignorate con fallback, valori fuori range corretti al default, file mancante -> default senza errore.
+All unit tests run with `cargo test` without microphone, PipeWire, `/dev/input`, `parakeet-cli`, or `dotoolc`:
+- **`config::tests`:** `AutoFlush` + `VadConfig` defaults, full and partial valid TOML parsing, comments and blank lines, unknown keys ignored with fallback, out-of-range values corrected to default, missing file -> defaults without error.
 - **`vad::tests`:**
-  - `compute_rms` su silenzio (0.0), onda quadra/sinusoidale nota, slice vuota.
-  - Segnale silenzio -> nessun segmento emesso.
-  - Rumore breve (< `min_speech_ms`, es. 200 ms) -> scartato.
-  - Parlato (1 s) + pausa (1 s) -> emette 1 segmento con `pre_roll` incluso all'inizio e coda troncata a `post_roll` alla fine.
-  - Micro-pausa breve (300 ms < 900 ms) nel mezzo di una frase -> NON spezza il segmento.
-  - Adattamento al rumore di fondo costante (es. RMS 0.015): il `noise_floor` converge e non scatta finché non arriva voce più forte (`> 2.5x`).
-  - Modalità `adaptive_vad = false`: usa soglia fissa `min_speech_rms`.
-  - Monologo continuo oltre `max_segment_ms` con una micro-valle di energia negli ultimi 2 s -> il taglio smart spezza esattamente sulla valle e preserva il residuo nel segmento successivo.
-  - `finish()` con parlato in corso -> emette il segmento residuo; `finish()` su silenzio o parlato troppo breve -> `None`.
-- **`audio::tests`:** `build_pw_record_raw_args`, verifica header WAV 44 byte (`RIFF`, `WAVE`, `fmt `, `data`, lunghezza chunk, sample rate, campioni LE) di `encode_wav_pcm16`, round-trip `write_wav_pcm16` + `validate_wav`.
-- **`transcribe::tests`:** `sanitize_segment_text` su spazi doppi/newline, solo punteggiatura (`"."`, `"..."`, `","`), solo whitespace, frasi normali con accenti IT e termini EN (`Docker`, `GitHub`).
-- **`state::tests` e `main::tests`:** transizioni in modalità `AutoFlush` (segmento trascritto durante `Recording` mantiene stato `Recording`; stop drena in `Transcribing` -> `Idle`), ordine FIFO con `FakeTranscriber` e `FakeInserter`.
+  - `compute_rms` on silence (0.0), known square/sine wave, empty slice.
+  - Silence signal -> no segment emitted.
+  - Short noise (< `min_speech_ms`, e.g. 200 ms) -> discarded.
+  - Speech (1 s) + pause (1 s) -> emits 1 segment with `pre_roll` included at the start and tail truncated to `post_roll` at the end.
+  - Short micro-pause (300 ms < 900 ms) in the middle of a sentence -> does NOT split the segment.
+  - Adaptation to constant background noise (e.g. RMS 0.015): `noise_floor` converges and does not trigger until louder voice arrives (`> 2.5x`).
+  - `adaptive_vad = false` mode: uses fixed `min_speech_rms` threshold.
+  - Continuous monologue beyond `max_segment_ms` with a micro-valley of energy in the last 2 s -> smart cut splits exactly at the valley and preserves the remainder in the next segment.
+  - `finish()` with ongoing speech -> emits the residual segment; `finish()` on silence or too-short speech -> `None`.
+- **`audio::tests`:** `build_pw_record_raw_args`, verification of the 44-byte WAV header (`RIFF`, `WAVE`, `fmt `, `data`, chunk length, sample rate, LE samples) from `encode_wav_pcm16`, `write_wav_pcm16` + `validate_wav` round-trip.
+- **`transcribe::tests`:** `sanitize_segment_text` on double spaces/newlines, punctuation only (`"."`, `"..."`, `","`), whitespace only, normal sentences with IT accents and EN terms (`Docker`, `GitHub`).
+- **`state::tests` and `main::tests`:** transitions in `AutoFlush` mode (segment transcribed during `Recording` keeps `Recording` state; stop drains into `Transcribing` -> `Idle`), FIFO ordering with `FakeTranscriber` and `FakeInserter`.
 
-## 9. Scomposizione in task atomici (proposta per la Kanban)
+## 9. Breakdown into atomic tasks (Kanban proposal)
 
-I file toccati sono disgiunti nei task 11, 13 e 14, permettendo esecuzione in parallelo prima del merge in Task 15.
+The files touched are disjoint in tasks 11, 13 and 14, allowing parallel execution before merging in Task 15.
 
-| ID | Titolo | File toccati | Dipende da | Worker suggerito | Verifica |
+| ID | Title | Files touched | Depends on | Suggested worker | Verification |
 |---|---|---|---|---|---|
-| **11** | Config `AutoFlush`/`VadConfig` + parser `config.toml` zero-dep | `src/config.rs` | - | **Qwen4 locale** *(o DeepSeek V4.1 Flash)* | `cargo check && cargo test config::tests` |
-| **12** | Modulo puro `src/vad.rs` (RMS adattivo, isteresi, pre/post-roll, taglio smart) | `src/vad.rs` (+ `mod vad;` o testato via lib/main) | 11 | **Gemini Helium** | `cargo check && cargo test vad::tests` |
-| **13** | Streaming PCM `pw-record --raw` + encoder WAV 44 byte | `src/audio.rs` | - | **DeepSeek V4.1 Flash** | `cargo check && cargo test audio::tests` |
-| **14** | Sanitizzazione testo segmenti (`sanitize_segment_text`) | `src/transcribe.rs` | - | **Qwen4 locale** | `cargo check && cargo test transcribe::tests` |
-| **15** | Integrazione pipeline `AutoFlush` (coda FIFO, worker STT, tray, shutdown) | `src/state.rs`, `src/main.rs` | 11, 12, 13, 14 | **Gemini Neon** | `cargo check && cargo test` |
-| **16** | Smoke test reale su `mavek-pc` + tuning `config.toml` + doc | `docs/adr/` | 15 | **DeepSeek V4.1 Flash** *(con test utente)* | Prova reale dettatura continua + `0 MB VRAM` |
+| **11** | `AutoFlush`/`VadConfig` config + zero-dep `config.toml` parser | `src/config.rs` | - | **Local Qwen4** *(or DeepSeek V4.1 Flash)* | `cargo check && cargo test config::tests` |
+| **12** | Pure module `src/vad.rs` (adaptive RMS, hysteresis, pre/post-roll, smart cut) | `src/vad.rs` (+ `mod vad;` or tested via lib/main) | 11 | **Gemini Helium** | `cargo check && cargo test vad::tests` |
+| **13** | Streaming PCM `pw-record --raw` + 44-byte WAV encoder | `src/audio.rs` | - | **DeepSeek V4.1 Flash** | `cargo check && cargo test audio::tests` |
+| **14** | Segment text sanitization (`sanitize_segment_text`) | `src/transcribe.rs` | - | **Local Qwen4** | `cargo check && cargo test transcribe::tests` |
+| **15** | `AutoFlush` pipeline integration (FIFO queue, STT worker, tray, shutdown) | `src/state.rs`, `src/main.rs` | 11, 12, 13, 14 | **Gemini Neon** | `cargo check && cargo test` |
+| **16** | Real smoke test on `mavek-pc` + `config.toml` tuning + docs | `docs/adr/` | 15 | **DeepSeek V4.1 Flash** *(with user testing)* | Real continuous dictation test + `0 MB VRAM` |
 
-> **Nota per Task 12 in parallelo:** per compilare `src/vad.rs` senza toccare `src/main.rs` prima del Task 15, l'orchestrator può aggiungere una singola riga `mod vad;` in `src/main.rs` all'apertura del Task 12 oppure affidare la dichiarazione del modulo al Task 12 segnalandolo esplicitamente nella scheda del task.
+> **Note for Task 12 in parallel:** to compile `src/vad.rs` without touching `src/main.rs` before Task 15, the orchestrator can add a single `mod vad;` line to `src/main.rs` when opening Task 12, or delegate the module declaration to Task 12 and state it explicitly in the task card.
