@@ -99,6 +99,6 @@ TinyASR models ready in:
   - $MODELS_DIR/silero_vad.onnx
   - $MODELS_DIR/tinylid.bin
 
-TinyASR with automatic language detection is already the default (`stt_backend = "tinyasr"`,
-`tinyasr_lang = "auto"`). To customize them, edit ~/.config/linux-speaker/config.toml.
+TinyASR with automatic language detection is already the default (stt_backend = "tinyasr",
+tinyasr_lang = "auto"). To customize them, edit ~/.config/linux-speaker/config.toml.
 EOF
