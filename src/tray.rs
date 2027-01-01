@@ -1,9 +1,9 @@
-//! Tray icon StatusNotifierItem / AppIndicator (ksni) a 3 stati.
+//! 3-state StatusNotifierItem / AppIndicator (ksni) tray icon.
 //!
-//! Separa la logica pura (tooltip, colori, menu e generazione icone ARGB32 in
-//! memoria) dal glue D-Bus/SNI gestito da `ksni::blocking`.
+//! Separates pure logic (tooltip, colors, menu and in-memory ARGB32 icon
+//! generation) from the D-Bus/SNI glue handled by `ksni::blocking`.
 //!
-//! Vedi MVP_SPEC.md sezione 8 e tasks/06-tray-icon-ksni.md.
+//! See MVP_SPEC.md section 8 and tasks/06-tray-icon-ksni.md.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
@@ -16,53 +16,53 @@ use ksni::{Category, Error as KsniError, Icon, Status, ToolTip};
 
 use crate::state::{AppEvent, AppState};
 
-/// Identificativo stabile della tray icon per StatusNotifierItem.
+/// Stable tray icon identifier for StatusNotifierItem.
 const TRAY_ID: &str = "linux-speaker";
-/// Dimensione (px) delle icone ARGB32 generate in memoria.
+/// Size (px) of the ARGB32 icons generated in memory.
 pub const ICON_SIZE: i32 = 32;
 
-/// Ritorna il tooltip associato allo stato corrente.
+/// Returns the tooltip associated with the current state.
 pub fn tooltip_for_state(state: AppState) -> &'static str {
     match state {
-        AppState::Idle => "linux-speaker - In attesa",
-        AppState::Recording => "linux-speaker - Registrazione in corso",
-        AppState::Transcribing => "linux-speaker - Trascrizione...",
+        AppState::Idle => "linux-speaker - Idle",
+        AppState::Recording => "linux-speaker - Recording",
+        AppState::Transcribing => "linux-speaker - Transcribing...",
     }
 }
 
-/// Ritorna etichetta e stato abilitato della voce di menu toggle.
+/// Returns label and enabled state of the toggle menu item.
 pub fn toggle_menu_label_and_enabled(state: AppState) -> (&'static str, bool) {
     match state {
-        AppState::Idle => ("Avvia registrazione", true),
-        AppState::Recording => ("Ferma registrazione", true),
-        AppState::Transcribing => ("Trascrizione in corso...", false),
+        AppState::Idle => ("Start recording", true),
+        AppState::Recording => ("Stop recording", true),
+        AppState::Transcribing => ("Transcribing...", false),
     }
 }
 
-/// Ritorna il colore RGB di sfondo dell'icona associato allo stato corrente.
+/// Returns the RGB background color of the icon associated with the current state.
 ///
-/// Distinzione stati: sfondo colorato (verde/rosso/blu) con la stessa `S`
-/// bianca al centro, cosi da restare leggibile e distinguibile a colpo d'occhio.
+/// State distinction: colored background (green/red/blue) with the same white `S`
+/// in the center, so it stays readable and distinguishable at a glance.
 pub fn icon_color_for_state(state: AppState) -> (u8, u8, u8) {
     match state {
-        AppState::Idle => (0x43, 0xA0, 0x47),         // verde (pronta)
-        AppState::Recording => (0xE5, 0x39, 0x35),    // rosso
-        AppState::Transcribing => (0x1E, 0x88, 0xE5), // blu
+        AppState::Idle => (0x43, 0xA0, 0x47),         // green (ready)
+        AppState::Recording => (0xE5, 0x39, 0x35),    // red
+        AppState::Transcribing => (0x1E, 0x88, 0xE5), // blue
     }
 }
 
-/// Segmenti (in coordinate normalizzate -1..1, y verso il basso) che compongono la `S`.
+/// Segments (in normalized -1..1 coordinates, y pointing down) composing the `S`.
 const S_SEGMENTS: [((f32, f32), (f32, f32)); 5] = [
-    ((-0.40, -0.50), (0.40, -0.50)), // barra superiore
-    ((-0.40, -0.50), (-0.40, 0.00)), // asta sinistra alta
-    ((-0.40, 0.00), (0.40, 0.00)),   // barra centrale
-    ((0.40, 0.00), (0.40, 0.50)),    // asta destra bassa
-    ((0.40, 0.50), (-0.40, 0.50)),   // barra inferiore
+    ((-0.40, -0.50), (0.40, -0.50)), // top bar
+    ((-0.40, -0.50), (-0.40, 0.00)), // upper-left stem
+    ((-0.40, 0.00), (0.40, 0.00)),   // middle bar
+    ((0.40, 0.00), (0.40, 0.50)),    // lower-right stem
+    ((0.40, 0.50), (-0.40, 0.50)),   // bottom bar
 ];
-/// Raggio (normalizzato) del tratto della `S`.
+/// (Normalized) stroke radius of the `S`.
 const S_STROKE_RADIUS: f32 = 0.14;
 
-/// Distanza punto-segmento in coordinate normalizzate.
+/// Point-segment distance in normalized coordinates.
 fn point_segment_distance(px: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
     let (ax, ay) = a;
     let (bx, by) = b;
@@ -79,7 +79,7 @@ fn point_segment_distance(px: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> f32
     ((px - cx).powi(2) + (py - cy).powi(2)).sqrt()
 }
 
-/// Distanza con segno dal bordo di un quadrato arrotondato centrato nell'origine (px).
+/// Signed distance from the edge of a rounded square centered at the origin (px).
 fn rounded_square_sdf(px: f32, py: f32, half_extent: f32, corner_radius: f32) -> f32 {
     let qx = px.abs() - (half_extent - corner_radius);
     let qy = py.abs() - (half_extent - corner_radius);
@@ -87,7 +87,7 @@ fn rounded_square_sdf(px: f32, py: f32, half_extent: f32, corner_radius: f32) ->
     outside + qx.max(qy).min(0.0) - corner_radius
 }
 
-/// Genera un'icona ARGB32 (network byte order): quadrato arrotondato colorato con `S` bianca.
+/// Generates an ARGB32 icon (network byte order): colored rounded square with a white `S`.
 pub fn render_s_icon(size: i32, r: u8, g: u8, b: u8) -> Icon {
     let side = size.max(1) as usize;
     let mut data = vec![0u8; side * side * 4];
@@ -97,18 +97,18 @@ pub fn render_s_icon(size: i32, r: u8, g: u8, b: u8) -> Icon {
 
     for y in 0..side {
         for x in 0..side {
-            // Coordinate del centro del pixel relative al centro dell'icona (px).
+            // Pixel center coordinates relative to the icon center (px).
             let px = x as f32 + 0.5 - half;
             let py = y as f32 + 0.5 - half;
 
-            // Anti-aliasing di 1 px sul bordo del quadrato arrotondato.
+            // 1 px anti-aliasing on the rounded square border.
             let bg_coverage = (0.5 - rounded_square_sdf(px, py, half_extent, corner_radius))
                 .clamp(0.0, 1.0);
             if bg_coverage <= 0.0 {
                 continue;
             }
 
-            // `S` bianca: unione di capsule (distanza minima dai segmenti) con anti-aliasing.
+            // White `S`: union of capsules (minimum distance from segments) with anti-aliasing.
             let u = px / half;
             let v = py / half;
             let dist = S_SEGMENTS
@@ -138,7 +138,7 @@ pub fn render_s_icon(size: i32, r: u8, g: u8, b: u8) -> Icon {
     }
 }
 
-/// Genera l'icona ARGB32 per lo stato richiesto riusando `icon_color_for_state`.
+/// Generates the ARGB32 icon for the requested state reusing `icon_color_for_state`.
 pub fn render_icon_for_state(state: AppState) -> Icon {
     let (r, g, b) = icon_color_for_state(state);
     render_s_icon(ICON_SIZE, r, g, b)
@@ -146,15 +146,15 @@ pub fn render_icon_for_state(state: AppState) -> Icon {
 
 fn send_event(tx: &mpsc::Sender<AppEvent>, event: AppEvent) {
     if let Err(e) = tx.send(event) {
-        eprintln!("[tray] canale eventi chiuso, evento ignorato: {e}");
+        eprintln!("[tray] event channel closed, event ignored: {e}");
     }
 }
 
-/// Ritardo del secondo refresh `NewIcon` dopo il ritorno in `Idle` per evitare
-/// il race visivo di GNOME `ubuntu-appindicators` sulle transizioni rapide (<50 ms).
+/// Delay of the second `NewIcon` refresh after returning to `Idle` to avoid
+/// the GNOME `ubuntu-appindicators` visual race on fast transitions (<50 ms).
 const IDLE_ICON_REFRESH_DELAY: Duration = Duration::from_millis(150);
 
-/// Opzioni di lingua esposte nel sottomenu tray quando il backend attivo le supporta.
+/// Language options exposed in the tray submenu when the active backend supports them.
 pub const LANGUAGE_OPTIONS: &[(&str, &str)] = &[
     ("auto", "Auto"),
     ("it", "Italiano"),
@@ -163,7 +163,7 @@ pub const LANGUAGE_OPTIONS: &[(&str, &str)] = &[
     ("pt", "Português"),
 ];
 
-/// Ritorna etichetta e indice selezionato per il sottomenu "Lingua".
+/// Returns label and selected index for the "Language" submenu.
 pub fn language_menu_label_and_index(current_lang: &str) -> (&'static str, usize) {
     let idx = LANGUAGE_OPTIONS
         .iter()
@@ -172,7 +172,7 @@ pub fn language_menu_label_and_index(current_lang: &str) -> (&'static str, usize
     (LANGUAGE_OPTIONS[idx].1, idx)
 }
 
-/// Implementazione `ksni::Tray` per `linux-speaker`.
+/// `ksni::Tray` implementation for `linux-speaker`.
 pub struct SpeakerTray {
     state: AppState,
     current_lang: String,
@@ -207,17 +207,17 @@ impl ksni::Tray for SpeakerTray {
     }
 
     fn status(&self) -> Status {
-        // Sempre `Active`: con `NeedsAttention` GNOME AppIndicator mostra l'AttentionIcon
-        // (non fornita) e ignora gli aggiornamenti di `icon_pixmap`, lasciando l'icona
-        // precedente durante la registrazione. La distinzione visiva e' data dai colori.
+        // Always `Active`: with `NeedsAttention` GNOME AppIndicator shows the AttentionIcon
+        // (not provided) and ignores `icon_pixmap` updates, leaving the previous icon
+        // during recording. Visual distinction is given by the colors.
         Status::Active
     }
 
     fn icon_pixmap(&self) -> Vec<Icon> {
         let mut icon = render_icon_for_state(self.state);
-        // Varia un byte invisibile (alpha = 0) nell'angolo inferiore destro quando
-        // forziamo un refresh post-transizione, cosi `ksni` riemette `NewIcon`
-        // anche se confronta i byte del pixmap precedente.
+        // Varies an invisible byte (alpha = 0) in the bottom-right corner when
+        // forcing a post-transition refresh, so `ksni` re-emits `NewIcon`
+        // even if it compares bytes with the previous pixmap.
         if self.refresh_nonce != 0 {
             if let Some(last) = icon.data.last_mut() {
                 *last = self.refresh_nonce;
@@ -266,7 +266,7 @@ impl ksni::Tray for SpeakerTray {
             items.push(MenuItem::Separator);
             items.push(
                 Submenu {
-                    label: format!("Lingua: {lang_label}"),
+                    label: format!("Language: {lang_label}"),
                     submenu: vec![RadioGroup {
                         selected: selected_idx,
                         select: Box::new(|this: &mut Self, idx, _| {
@@ -287,7 +287,7 @@ impl ksni::Tray for SpeakerTray {
         items.push(MenuItem::Separator);
         items.push(
             StandardItem {
-                label: "Esci".to_string(),
+                label: "Quit".to_string(),
                 activate: Box::new(|this: &mut Self, _| {
                     send_event(&this.tx, AppEvent::QuitRequested);
                 }),
@@ -300,23 +300,23 @@ impl ksni::Tray for SpeakerTray {
     }
 
     fn tray_unavailable(&self, reason: KsniError) -> bool {
-        eprintln!("[tray] host StatusNotifierItem non ancora disponibile ({reason}); in attesa");
+        eprintln!("[tray] StatusNotifierItem host not yet available ({reason}); waiting");
         true
     }
 
     fn tray_available(&self) {
-        eprintln!("[tray] host StatusNotifierItem disponibile");
+        eprintln!("[tray] StatusNotifierItem host available");
     }
 }
 
-/// Handle thread-safe per aggiornare e chiudere la tray icon dal main loop.
+/// Thread-safe handle to update and close the tray icon from the main loop.
 pub struct TrayHandle {
     handle: Handle<SpeakerTray>,
     refresh_gen: Arc<AtomicU64>,
 }
 
 impl TrayHandle {
-    /// Aggiorna stato, icona, tooltip e menu della tray icon.
+    /// Updates state, icon, tooltip and menu of the tray icon.
     pub fn update_state(&self, state: AppState) {
         let gen = self.refresh_gen.fetch_add(1, Ordering::Relaxed) + 1;
         if self
@@ -326,13 +326,13 @@ impl TrayHandle {
             })
             .is_none()
         {
-            eprintln!("[tray] servizio tray gia arrestato; aggiornamento stato ignorato");
+            eprintln!("[tray] tray service already stopped; state update ignored");
             return;
         }
 
-        // Con backend rapidi (es. TinyASR ~30-50 ms) GNOME `ubuntu-appindicators`
-        // puo perdere il segnale `NewIcon` di ritorno in `Idle` lasciando l'icona blu.
-        // Riemettiamo un refresh leggero dopo un breve ritardo solo se siamo ancora in `Idle`.
+        // With fast backends (e.g. TinyASR ~30-50 ms) GNOME `ubuntu-appindicators`
+        // may miss the `NewIcon` signal when returning to `Idle`, leaving the blue icon.
+        // We re-emit a light refresh after a short delay only if we are still `Idle`.
         if state == AppState::Idle {
             let handle = self.handle.clone();
             let refresh_gen = Arc::clone(&self.refresh_gen);
@@ -352,7 +352,7 @@ impl TrayHandle {
         }
     }
 
-    /// Aggiorna la lingua selezionata nel sottomenu tray.
+    /// Updates the language selected in the tray submenu.
     pub fn update_language(&self, lang: &str) {
         let lang = lang.to_string();
         let _ = self.handle.update(|tray| {
@@ -360,7 +360,7 @@ impl TrayHandle {
         });
     }
 
-    /// Arresta pulitamente il servizio tray in background.
+    /// Cleanly stops the background tray service.
     pub fn shutdown(&self) {
         if !self.handle.is_stopped() {
             self.handle.shutdown().wait();
@@ -368,10 +368,10 @@ impl TrayHandle {
     }
 }
 
-/// Avvia il servizio tray `StatusNotifierItem` in background.
+/// Starts the `StatusNotifierItem` tray service in the background.
 ///
-/// Usa `assume_sni_available(true)` cosi da non fallire se l'host D-Bus/SNI
-/// tarda qualche millisecondo ad apparire (es. all'avvio della sessione GNOME).
+/// Uses `assume_sni_available(true)` so it does not fail if the D-Bus/SNI host
+/// takes a few milliseconds to appear (e.g. at GNOME session startup).
 pub fn spawn_tray(
     tx: mpsc::Sender<AppEvent>,
     initial_lang: String,
@@ -383,7 +383,7 @@ pub fn spawn_tray(
     let handle = tray
         .assume_sni_available(true)
         .spawn()
-        .map_err(|e| format!("Impossibile avviare la tray icon StatusNotifierItem: {e}"))?;
+        .map_err(|e| format!("Failed to start StatusNotifierItem tray icon: {e}"))?;
 
     Ok(TrayHandle {
         handle,
@@ -400,15 +400,15 @@ mod tests {
     fn tooltip_per_ogni_stato() {
         assert_eq!(
             tooltip_for_state(AppState::Idle),
-            "linux-speaker - In attesa"
+            "linux-speaker - Idle"
         );
         assert_eq!(
             tooltip_for_state(AppState::Recording),
-            "linux-speaker - Registrazione in corso"
+            "linux-speaker - Recording"
         );
         assert_eq!(
             tooltip_for_state(AppState::Transcribing),
-            "linux-speaker - Trascrizione..."
+            "linux-speaker - Transcribing..."
         );
     }
 
@@ -416,11 +416,11 @@ mod tests {
     fn menu_toggle_per_ogni_stato() {
         assert_eq!(
             toggle_menu_label_and_enabled(AppState::Idle),
-            ("Avvia registrazione", true)
+            ("Start recording", true)
         );
         assert_eq!(
             toggle_menu_label_and_enabled(AppState::Recording),
-            ("Ferma registrazione", true)
+            ("Stop recording", true)
         );
         let (_, enabled) = toggle_menu_label_and_enabled(AppState::Transcribing);
         assert!(!enabled);
@@ -448,7 +448,7 @@ mod tests {
             assert_eq!(icon.height, ICON_SIZE);
             assert_eq!(icon.data.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
 
-            // Angolo in alto a sinistra trasparente (alpha == 0).
+            // Top-left corner transparent (alpha == 0).
             assert_eq!(icon.data[0], 0);
         }
     }
@@ -479,10 +479,10 @@ mod tests {
                 has_white = true;
             }
         }
-        assert!(has_bg, "atteso sfondo verde opaco nell'icona Idle");
-        assert!(has_white, "attesa S bianca opaca nell'icona Idle");
+        assert!(has_bg, "expected opaque green background in Idle icon");
+        assert!(has_white, "expected opaque white S in Idle icon");
 
-        // Il pixel centrale deve appartenere alla S bianca ed essere opaco.
+        // The center pixel must belong to the white S and be opaque.
         let side = ICON_SIZE as usize;
         let c = side / 2;
         let idx = (c * side + c) * 4;
@@ -510,12 +510,12 @@ mod tests {
     fn refresh_nonce_varia_pixmap_senza_rendere_visibile_angolo() {
         let (tx, _rx) = mpsc::channel();
         let mut tray = SpeakerTray::new(tx);
-        let first = tray.icon_pixmap().into_iter().next().expect("icona attesa");
+        let first = tray.icon_pixmap().into_iter().next().expect("icon expected");
         tray.refresh_nonce = 1;
-        let second = tray.icon_pixmap().into_iter().next().expect("icona attesa");
+        let second = tray.icon_pixmap().into_iter().next().expect("icon expected");
 
         assert_ne!(first.data, second.data);
-        // L'angolo inferiore destro resta completamente trasparente (alpha == 0).
+        // The bottom-right corner remains fully transparent (alpha == 0).
         let alpha_idx = second.data.len() - 4;
         assert_eq!(second.data[alpha_idx], 0);
     }
@@ -535,16 +535,16 @@ mod tests {
         let (tx, _rx) = mpsc::channel();
         let has_lang_submenu = |tray: &SpeakerTray| {
             tray.menu().iter().any(|item| match item {
-                MenuItem::Submenu(sub) => sub.label.starts_with("Lingua:"),
+                MenuItem::Submenu(sub) => sub.label.starts_with("Language:"),
                 _ => false,
             })
         };
 
-        // Caso Parakeet (lang_menu_enabled = false): nessun sottomenu Lingua.
+        // Parakeet case (lang_menu_enabled = false): no Language submenu.
         let tray_parakeet = SpeakerTray::new(tx.clone());
         assert!(!has_lang_submenu(&tray_parakeet));
 
-        // Caso TinyAsr (lang_menu_enabled = true): sottomenu Lingua presente.
+        // TinyAsr case (lang_menu_enabled = true): Language submenu present.
         let mut tray_tinyasr = SpeakerTray::new(tx);
         tray_tinyasr.lang_menu_enabled = true;
         assert!(has_lang_submenu(&tray_tinyasr));

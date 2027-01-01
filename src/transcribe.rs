@@ -1,8 +1,8 @@
-//! Trascrizione audio: trait `Transcriber` + fallback `ParakeetCliTranscriber`.
+//! Audio transcription: `Transcriber` trait + `ParakeetCliTranscriber` fallback.
 //!
-//! Comando esatto: `parakeet-cli -m <model> -ng -t <threads> -np -f <wav>`
+//! Exact command: `parakeet-cli -m <model> -ng -t <threads> -np -f <wav>`
 //! (`-ng` = no GPU, 0 MB VRAM; `-np` = no printf progress).
-//! Il backend di default e `TinyASR` (`src/tinyasr_backend.rs`); vedi `docs/adr/0002-stt-backend-tinyasr-default.md`.
+//! The default backend is `TinyASR` (`src/tinyasr_backend.rs`); see `docs/adr/0002-stt-backend-tinyasr-default.md`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -10,7 +10,7 @@ use std::process::Command;
 pub trait Transcriber: Send + Sync {
     fn transcribe(&self, wav_path: &Path) -> Result<String, String>;
 
-    /// Aggiorna a caldo la lingua del backend (se supportato).
+    /// Live-updates the backend language (if supported).
     fn set_language(&self, _lang: &str) -> Result<(), String> {
         Ok(())
     }
@@ -23,7 +23,7 @@ pub struct ParakeetCliTranscriber {
 }
 
 impl ParakeetCliTranscriber {
-    /// Costruisce gli argomenti CLI per parakeet-cli (funzione pura, testabile).
+    /// Builds the CLI arguments for parakeet-cli (pure, testable function).
     pub fn build_args(&self, wav_path: &Path) -> Vec<String> {
         vec![
             "-m".to_string(),
@@ -44,12 +44,12 @@ impl Transcriber for ParakeetCliTranscriber {
         let output = Command::new(&self.bin_path)
             .args(&args)
             .output()
-            .map_err(|e| format!("impossibile avviare {}: {e}", self.bin_path.display()))?;
+            .map_err(|e| format!("failed to start {}: {e}", self.bin_path.display()))?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(format!(
-                "parakeet-cli fallito (exit {:?}): {}",
+                "parakeet-cli failed (exit {:?}): {}",
                 output.status.code(),
                 stderr.trim()
             ));
@@ -60,7 +60,7 @@ impl Transcriber for ParakeetCliTranscriber {
     }
 }
 
-/// Pulizia output: trim globale e collasso di righe vuote multiple in una singola.
+/// Output cleanup: global trim and collapsing multiple blank lines into one.
 pub fn clean_transcript(raw_stdout: &str) -> String {
     let mut result = String::new();
     let mut prev_empty = false;
@@ -82,8 +82,8 @@ pub fn clean_transcript(raw_stdout: &str) -> String {
     result.trim().to_string()
 }
 
-/// Ritorna `true` se un singolo token normalizzato (minuscolo, solo alfanumerici)
-/// e una vocalizzazione/onomatopea spuria da tosse, risata o esitazione isolata.
+/// Returns `true` if a single normalized token (lowercase, alphanumeric only)
+/// is a spurious vocalization/onomatopoeia from isolated coughing, laughter or hesitation.
 fn is_spurious_token(w: &str) -> bool {
     if matches!(
         w,
@@ -96,9 +96,9 @@ fn is_spurious_token(w: &str) -> bool {
     all_a_or_h || all_h_or_m
 }
 
-/// Ritorna `true` se l'intero segmento consiste esclusivamente in vocalizzazioni spurie
-/// (es. `"Aaa"`, `"Ahah."`, `"Hahaha"`, `"Ehm..."`, `"Uh"`, `"Hmm"`).
-/// Non scarta parole brevi reali (`"ok"`, `"sì"`, `"no"`, `"42"`) né frasi con parole reali.
+/// Returns `true` if the whole segment consists solely of spurious vocalizations
+/// (e.g. `"Aaa"`, `"Ahah."`, `"Hahaha"`, `"Ehm..."`, `"Uh"`, `"Hmm"`).
+/// Does not discard real short words (`"ok"`, `"sì"`, `"no"`, `"42"`) or phrases with real words.
 pub fn is_spurious_vocalization(text: &str) -> bool {
     let tokens: Vec<String> = text
         .split_whitespace()
@@ -114,11 +114,11 @@ pub fn is_spurious_vocalization(text: &str) -> bool {
     !tokens.is_empty() && tokens.iter().all(|t| is_spurious_token(t))
 }
 
-/// Pulizia di un segmento breve in modalita AutoFlush:
-/// riusa `clean_transcript`, collassa ogni sequenza di whitespace in un singolo
-/// spazio e scarta (`None`) il segmento se vuoto, senza caratteri alfanumerici
-/// o composto solo da vocalizzazioni spurie (tosse/risate/esitazioni isolate).
-/// Maiuscole, accenti italiani e punteggiatura interna sono preservati.
+/// Cleanup of a short segment in AutoFlush mode:
+/// reuses `clean_transcript`, collapses any whitespace sequence into a single
+/// space and discards (`None`) the segment if empty, without alphanumeric characters
+/// or composed only of spurious vocalizations (isolated coughs/laughs/hesitations).
+/// Capitalization, Italian accents and internal punctuation are preserved.
 pub fn sanitize_segment_text(raw: &str) -> Option<String> {
     let s = clean_transcript(raw)
         .split_whitespace()
@@ -199,7 +199,7 @@ mod tests {
             sanitize_segment_text("Ciao   mondo\t\n da   tutti"),
             Some("Ciao mondo da tutti".to_string())
         );
-        // maiuscole e punteggiatura interna invariate
+        // capitalization and internal punctuation unchanged
         assert_eq!(
             sanitize_segment_text("  UNA  prova, con!  " ),
             Some("UNA prova, con!".to_string())
@@ -208,7 +208,7 @@ mod tests {
 
     #[test]
     fn sanitize_accenti_e_termini_tecnici_preservati() {
-        let out = sanitize_segment_text("Perché Docker, GitHub e città!").expect("Some atteso");
+        let out = sanitize_segment_text("Perché Docker, GitHub e città!").expect("expected Some");
         assert_eq!(out, "Perché Docker, GitHub e città!");
     }
 

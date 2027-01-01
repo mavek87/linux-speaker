@@ -1,8 +1,8 @@
-//! Configurazione centralizzata dell'app.
+//! Centralized application configuration.
 //!
-//! Struct unica con `Default` + parser flat zero-dipendenze per
+//! Single struct with `Default` + flat zero-dependency parser for
 //! `~/.config/linux-speaker/config.toml`.
-//! Vedi MVP_SPEC.md sezione 2 e docs/design-auto-flush.md sezione 3.
+//! See MVP_SPEC.md section 2 and docs/design-auto-flush.md section 3.
 
 use std::path::{Path, PathBuf};
 
@@ -31,70 +31,70 @@ pub enum SttBackend {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct VadConfig {
-    /// Durata del singolo frame PCM analizzato (ms). Default: 20.
+    /// Duration of a single analyzed PCM frame (ms). Default: 20.
     pub frame_ms: u32,
-    /// Silenzio continuo necessario per il flush del segmento (ms). Default: 900.
+    /// Continuous silence required to flush the segment (ms). Default: 900.
     pub silence_flush_ms: u32,
-    /// Durata minima di voce attiva per accettare un segmento (ms). Default: 400.
+    /// Minimum active speech duration to accept a segment (ms). Default: 400.
     pub min_speech_ms: u32,
-    /// Durata massima di un segmento prima del taglio forzato (ms). Default: 20000.
+    /// Maximum segment duration before forced cut (ms). Default: 20000.
     pub max_segment_ms: u32,
-    /// Finestra finale entro cui cercare il minimo di energia al taglio forzato (ms). Default: 2000.
+    /// Trailing window in which to search for minimum energy on forced cut (ms). Default: 2000.
     pub smart_cut_window_ms: u32,
-    /// Audio conservato prima del trigger vocale per non tagliare la prima consonante (ms). Default: 300.
+    /// Audio kept before speech trigger to avoid cutting the first consonant (ms). Default: 300.
     pub pre_roll_ms: u32,
-    /// Coda di silenzio conservata dopo la fine voce per non troncare l'ultima sillaba (ms). Default: 250.
+    /// Silence tail kept after speech ends to avoid truncating the last syllable (ms). Default: 250.
     pub post_roll_ms: u32,
-    /// Soglia RMS minima assoluta (0.0..=1.0) per considerare un frame come voce. Default: 0.012.
+    /// Absolute minimum RMS threshold (0.0..=1.0) to consider a frame as speech. Default: 0.012.
     pub min_speech_rms: f32,
-    /// Abilita stima adattiva del rumore di fondo. Default: true.
+    /// Enable adaptive background noise estimation. Default: true.
     pub adaptive_vad: bool,
-    /// Fattore EMA (0.0..=1.0) per aggiornare noise_floor in silenzio. Default: 0.05.
+    /// EMA factor (0.0..=1.0) to update noise_floor during silence. Default: 0.05.
     pub noise_floor_alpha: f32,
-    /// Moltiplicatore su noise_floor per aprire la voce (isteresi alta). Default: 2.5.
+    /// Multiplier on noise_floor to open speech (high hysteresis). Default: 2.5.
     pub start_snr_ratio: f32,
-    /// Moltiplicatore su noise_floor per mantenere la voce aperta (isteresi bassa). Default: 1.6.
+    /// Multiplier on noise_floor to keep speech open (low hysteresis). Default: 1.6.
     pub stop_snr_ratio: f32,
-    /// Capacità massima della coda FIFO tra cattura e worker STT. Default: 8.
+    /// Maximum capacity of the FIFO queue between capture and STT worker. Default: 8.
     pub max_queue_segments: usize,
-    /// Se true, stampa periodicamente su stderr RMS, noise_floor e stato VAD per il tuning. Default: false.
+    /// If true, periodically prints RMS, noise_floor and VAD state to stderr for tuning. Default: false.
     pub vad_debug: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
-    /// Codici evdev della hotkey globale (default 70 = KEY_SCROLLLOCK).
+    /// evdev codes of the global hotkey (default 70 = KEY_SCROLLLOCK).
     pub hotkey_code: u16,
-    /// Percorso del binario parakeet-cli.
+    /// Path to the parakeet-cli binary.
     pub parakeet_bin: PathBuf,
-    /// Percorso del modello GGML.
+    /// Path to the GGML model.
     pub model_path: PathBuf,
-    /// Thread CPU per parakeet-cli.
+    /// CPU threads for parakeet-cli.
     pub threads: u32,
-    /// File WAV temporaneo scritto da pw-record.
+    /// Temporary WAV file written by pw-record.
     pub audio_tmp_path: PathBuf,
-    /// Frequenza di campionamento audio (Hz).
+    /// Audio sample rate (Hz).
     pub sample_rate: u32,
-    /// Backend per l'inserimento testo (`auto` default, `dotool` o `ydotool`).
+    /// Backend for text insertion (`auto` default, `dotool` or `ydotool`).
     pub inserter_backend: InserterBackend,
-    /// Binario client per l'inserimento testo (dotoold/dotoolc).
+    /// Client binary for text insertion (dotoold/dotoolc).
     pub dotool_client_bin: PathBuf,
-    /// Binario client per l'inserimento testo via ydotool.
+    /// Client binary for text insertion via ydotool.
     pub ydotool_client_bin: PathBuf,
-    /// Modalità di dettatura.
+    /// Dictation mode.
     pub mode: DictationMode,
-    /// Backend STT selezionato: default `tinyasr` se la feature omonima e attiva,
-    /// altrimenti `parakeet`.
+    /// Selected STT backend: default `tinyasr` if the matching feature is enabled,
+    /// otherwise `parakeet`.
     pub stt_backend: SttBackend,
-    /// Percorso del modello TinyASR (.tzf).
+    /// Path to the TinyASR model (.tzf).
     pub tinyasr_model_path: PathBuf,
-    /// Percorso del modello VAD Silero per TinyASR (.onnx).
+    /// Path to the Silero VAD model for TinyASR (.onnx).
     pub tinyasr_vad_path: PathBuf,
-    /// Percorso del modello TinyLID per il rilevamento automatico della lingua (.bin).
+    /// Path to the TinyLID model for automatic language detection (.bin).
     pub tinyasr_lid_path: PathBuf,
-    /// Lingua per TinyASR (`"auto"` con tinylid, oppure lingua fissa es. `"it"`, `"en"`, `"es"`).
+    /// Language for TinyASR (`"auto"` with tinylid, or fixed language e.g. `"it"`, `"en"`, `"es"`).
     pub tinyasr_lang: String,
-    /// Parametri del VAD per la modalita AutoFlush.
+    /// VAD parameters for AutoFlush mode.
     pub vad: VadConfig,
 }
 
@@ -154,8 +154,8 @@ impl Default for Config {
     }
 }
 
-/// Risolve una directory base XDG pura: usa `xdg_value` se non vuota,
-/// altrimenti `home_value` seguita da `home_fallback_suffix`.
+/// Pure XDG base directory resolution: uses `xdg_value` if non-empty,
+/// otherwise `home_value` followed by `home_fallback_suffix`.
 fn xdg_dir_from_env(
     xdg_value: Option<&str>,
     home_value: Option<&str>,
@@ -169,8 +169,8 @@ fn xdg_dir_from_env(
         .map(|h| PathBuf::from(h).join(home_fallback_suffix))
 }
 
-/// Directory base dati per linux-speaker:
-/// `$XDG_DATA_HOME/linux-speaker` o `$HOME/.local/share/linux-speaker`.
+/// Data base directory for linux-speaker:
+/// `$XDG_DATA_HOME/linux-speaker` or `$HOME/.local/share/linux-speaker`.
 fn default_data_dir() -> Option<PathBuf> {
     let xdg = std::env::var("XDG_DATA_HOME").ok();
     let home = std::env::var("HOME").ok();
@@ -178,12 +178,12 @@ fn default_data_dir() -> Option<PathBuf> {
         .map(|d| d.join("linux-speaker"))
 }
 
-/// Directory predefinita dei modelli STT locali.
+/// Default directory for local STT models.
 fn default_models_dir() -> Option<PathBuf> {
     default_data_dir().map(|d| d.join("models"))
 }
 
-/// Espande il prefisso `~/` in `$HOME/` se `home` e valorizzata.
+/// Expands the `~/` prefix to `$HOME/` if `home` is set.
 fn expand_tilde(path: &str, home: Option<&str>) -> PathBuf {
     if let Some(rest) = path.strip_prefix("~/") {
         if let Some(h) = home.filter(|s| !s.is_empty()) {
@@ -193,8 +193,8 @@ fn expand_tilde(path: &str, home: Option<&str>) -> PathBuf {
     PathBuf::from(path)
 }
 
-/// Percorso standard del file di configurazione:
-/// `$XDG_CONFIG_HOME/linux-speaker/config.toml` o `$HOME/.config/linux-speaker/config.toml`.
+/// Standard configuration file path:
+/// `$XDG_CONFIG_HOME/linux-speaker/config.toml` or `$HOME/.config/linux-speaker/config.toml`.
 pub fn default_config_path() -> Option<PathBuf> {
     let xdg = std::env::var("XDG_CONFIG_HOME").ok();
     let home = std::env::var("HOME").ok();
@@ -202,9 +202,9 @@ pub fn default_config_path() -> Option<PathBuf> {
         .map(|d| d.join("linux-speaker").join("config.toml"))
 }
 
-/// Carica la configurazione da `path` (o da [`default_config_path`] se `None`).
-/// Se il file non esiste (o non e leggibile) ritorna `Config::default()`;
-/// eventuali warning di parsing vengono loggati su stderr.
+/// Loads configuration from `path` (or from [`default_config_path`] if `None`).
+/// If the file does not exist (or is unreadable) returns `Config::default()`;
+/// any parsing warnings are logged to stderr.
 pub fn load_config(path: Option<&Path>) -> Config {
     let resolved = match path {
         Some(p) => p.to_path_buf(),
@@ -217,19 +217,19 @@ pub fn load_config(path: Option<&Path>) -> Config {
         Ok(c) => c,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Config::default(),
         Err(e) => {
-            eprintln!("config: impossibile leggere {}: {e}; uso default", resolved.display());
+            eprintln!("config: failed to read {}: {e}; using defaults", resolved.display());
             return Config::default();
         }
     };
     let (cfg, warnings) = parse_config_str(&content);
     for w in &warnings {
-        eprintln!("config: avviso: {w}");
+        eprintln!("config: warning: {w}");
     }
     cfg
 }
 
-/// Aggiorna (o aggiunge se assente) una chiave stringa `chiave = "valore"`
-/// preservando commenti, ordine e tutte le altre righe del file TOML.
+/// Updates (or adds if missing) a string key `key = "value"`
+/// preserving comments, order and all other lines of the TOML file.
 pub fn set_config_key_in_toml(content: &str, key: &str, value: &str) -> String {
     let replacement = format!("{key} = \"{value}\"");
     let mut updated = false;
@@ -254,8 +254,8 @@ pub fn set_config_key_in_toml(content: &str, key: &str, value: &str) -> String {
     }
 
     if !updated {
-        // Se ci sono intestazioni [sezione], inserisce la chiave prima della prima
-        // sezione cosi resta nel top-level flat del file TOML.
+        // If there are [section] headers, insert the key before the first
+        // section so it stays at the flat top level of the TOML file.
         let insert_pos = lines.iter().position(|l| l.trim().starts_with('['));
         match insert_pos {
             Some(pos) => lines.insert(pos, replacement),
@@ -268,19 +268,19 @@ pub fn set_config_key_in_toml(content: &str, key: &str, value: &str) -> String {
     out
 }
 
-/// Salva `tinyasr_lang` nel file di configurazione senza alterare le altre impostazioni.
+/// Saves `tinyasr_lang` to the configuration file without altering other settings.
 pub fn save_tinyasr_lang(path: Option<&Path>, lang: &str) -> Result<(), String> {
     let resolved = match path {
         Some(p) => p.to_path_buf(),
         None => default_config_path()
-            .ok_or_else(|| "impossibile determinare il percorso di config.toml".to_string())?,
+            .ok_or_else(|| "failed to determine the config.toml path".to_string())?,
     };
     let existing = match std::fs::read_to_string(&resolved) {
         Ok(c) => c,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => {
             return Err(format!(
-                "impossibile leggere {}: {e}",
+                "failed to read {}: {e}",
                 resolved.display()
             ));
         }
@@ -288,17 +288,17 @@ pub fn save_tinyasr_lang(path: Option<&Path>, lang: &str) -> Result<(), String> 
     if let Some(parent) = resolved.parent() {
         std::fs::create_dir_all(parent).map_err(|e| {
             format!(
-                "impossibile creare directory {}: {e}",
+                "failed to create directory {}: {e}",
                 parent.display()
             )
         })?;
     }
     let updated = set_config_key_in_toml(&existing, "tinyasr_lang", lang);
     std::fs::write(&resolved, updated)
-        .map_err(|e| format!("impossibile scrivere {}: {e}", resolved.display()))
+        .map_err(|e| format!("failed to write {}: {e}", resolved.display()))
 }
 
-/// Rimuove il commento inline `# ...` da una riga, rispettando le virgolette.
+/// Removes the inline comment `# ...` from a line, respecting quotes.
 fn strip_inline_comment(line: &str) -> &str {
     let mut in_quote = false;
     for (i, c) in line.char_indices() {
@@ -311,7 +311,7 @@ fn strip_inline_comment(line: &str) -> &str {
     line
 }
 
-/// Rimuove doppi apici outer da un valore stringa, se presenti.
+/// Strips outer double quotes from a string value, if present.
 fn unquote(value: &str) -> &str {
     value
         .strip_prefix('"')
@@ -320,8 +320,8 @@ fn unquote(value: &str) -> &str {
         .trim()
 }
 
-/// Verifica che `target` sia nell'intervallo `range`; in caso contrario ripristina
-/// `default` e aggiunge un warning leggibile.
+/// Checks that `target` is within `range`; otherwise restores
+/// `default` and adds a readable warning.
 fn check_range<T: PartialOrd + std::fmt::Display + Copy>(
     name: &str,
     target: &mut T,
@@ -331,7 +331,7 @@ fn check_range<T: PartialOrd + std::fmt::Display + Copy>(
 ) {
     if !range.contains(target) {
         warnings.push(format!(
-            "{name} = {target} fuori range {}..={}; uso default {default}",
+            "{name} = {target} out of range {}..={}; using default {default}",
             range.start(),
             range.end()
         ));
@@ -339,7 +339,7 @@ fn check_range<T: PartialOrd + std::fmt::Display + Copy>(
     }
 }
 
-/// Parsa un campo generico `FromStr`; su errore lascia invariato `target` e aggiunge un warning.
+/// Parses a generic `FromStr` field; on error leaves `target` unchanged and adds a warning.
 fn parse_field<T>(key: &str, value: &str, target: &mut T, warnings: &mut Vec<String>)
 where
     T: std::str::FromStr + std::fmt::Display,
@@ -347,11 +347,11 @@ where
 {
     match value.parse::<T>() {
         Ok(v) => *target = v,
-        Err(e) => warnings.push(format!("{key} = '{value}' non valido: {e}; uso default {target}")),
+        Err(e) => warnings.push(format!("{key} = '{value}' invalid: {e}; using default {target}")),
     }
 }
 
-/// Parsa un percorso non vuoto con espansione `~/`; su stringa vuota lascia il default.
+/// Parses a non-empty path with `~/` expansion; on an empty string leaves the default.
 fn parse_path_field(
     key: &str,
     value: &str,
@@ -360,14 +360,14 @@ fn parse_path_field(
     warnings: &mut Vec<String>,
 ) {
     if value.is_empty() {
-        warnings.push(format!("{key} vuoto; uso default {}", target.display()));
+        warnings.push(format!("{key} empty; using default {}", target.display()));
     } else {
         *target = expand_tilde(value, home);
     }
 }
 
-/// Applica i vincoli di range su `VadConfig` (docs/design-auto-flush.md sezione 3):
-/// ogni violazione ripristina il default del campo e aggiunge un warning.
+/// Applies range constraints to `VadConfig` (docs/design-auto-flush.md section 3):
+/// each violation restores the field default and adds a warning.
 fn validate_and_fix(vad: &mut VadConfig, warnings: &mut Vec<String>) {
     let default = VadConfig::default();
     check_range("frame_ms", &mut vad.frame_ms, 10..=100, default.frame_ms, warnings);
@@ -387,14 +387,14 @@ fn validate_and_fix(vad: &mut VadConfig, warnings: &mut Vec<String>) {
     );
     if vad.max_queue_segments < 1 {
         warnings.push(format!(
-            "max_queue_segments = {} < 1; uso default {}",
+            "max_queue_segments = {} < 1; using default {}",
             vad.max_queue_segments, default.max_queue_segments
         ));
         vad.max_queue_segments = default.max_queue_segments;
     }
     if vad.stop_snr_ratio > vad.start_snr_ratio {
         warnings.push(format!(
-            "stop_snr_ratio ({}) > start_snr_ratio ({}); ripristino entrambi i default",
+            "stop_snr_ratio ({}) > start_snr_ratio ({}); restoring both defaults",
             vad.stop_snr_ratio, vad.start_snr_ratio
         ));
         vad.start_snr_ratio = default.start_snr_ratio;
@@ -402,7 +402,7 @@ fn validate_and_fix(vad: &mut VadConfig, warnings: &mut Vec<String>) {
     }
     if vad.min_speech_ms >= vad.max_segment_ms {
         warnings.push(format!(
-            "min_speech_ms ({}) >= max_segment_ms ({}); ripristino entrambi i default",
+            "min_speech_ms ({}) >= max_segment_ms ({}); restoring both defaults",
             vad.min_speech_ms, vad.max_segment_ms
         ));
         vad.min_speech_ms = default.min_speech_ms;
@@ -411,7 +411,7 @@ fn validate_and_fix(vad: &mut VadConfig, warnings: &mut Vec<String>) {
     if vad.smart_cut_window_ms > vad.max_segment_ms / 2 {
         let fallback = default.smart_cut_window_ms.min(vad.max_segment_ms / 2);
         warnings.push(format!(
-            "smart_cut_window_ms ({}) > max_segment_ms/2 ({}); uso {}",
+            "smart_cut_window_ms ({}) > max_segment_ms/2 ({}); using {}",
             vad.smart_cut_window_ms,
             vad.max_segment_ms / 2,
             fallback
@@ -420,16 +420,16 @@ fn validate_and_fix(vad: &mut VadConfig, warnings: &mut Vec<String>) {
     }
 }
 
-/// Parser flat zero-dipendenze di `config.toml` (docs/design-auto-flush.md sezione 3).
-/// Parte da `Config::default()`, interpreta righe `chiave = valore` ignorando righe
-/// vuote, commenti `# ...` (anche inline) e intestazioni `[...]`. Chiavi sconosciute
-/// o valori non parsabili/fuori range mantengono il default e producono un warning.
+/// Flat zero-dependency parser for `config.toml` (docs/design-auto-flush.md section 3).
+/// Starts from `Config::default()`, parses `key = value` lines ignoring blank
+/// lines, `# ...` comments (including inline) and `[...]` headers. Unknown keys
+/// or unparseable/out-of-range values keep the default and produce a warning.
 pub fn parse_config_str(content: &str) -> (Config, Vec<String>) {
     let home = std::env::var("HOME").ok();
     parse_config_str_with_home(content, home.as_deref())
 }
 
-/// Variante pura e deterministica di `parse_config_str` (non legge `HOME` dall'ambiente).
+/// Pure, deterministic variant of `parse_config_str` (does not read `HOME` from the environment).
 pub fn parse_config_str_with_home(content: &str, home: Option<&str>) -> (Config, Vec<String>) {
     let mut cfg = Config::default();
     let mut warnings = Vec::new();
@@ -440,10 +440,10 @@ pub fn parse_config_str_with_home(content: &str, home: Option<&str>) -> (Config,
             continue;
         }
         if line.starts_with('[') {
-            continue; // intestazioni [sezione] tollerate e ignorate
+            continue; // [section] headers tolerated and ignored
         }
         let Some((key, value)) = line.split_once('=') else {
-            warnings.push(format!("riga {}: '{raw}' non e una coppia chiave = valore; ignorata", idx + 1));
+            warnings.push(format!("line {}: '{raw}' is not a key = value pair; ignored", idx + 1));
             continue;
         };
         let key = key.trim();
@@ -454,14 +454,14 @@ pub fn parse_config_str_with_home(content: &str, home: Option<&str>) -> (Config,
                 "auto_flush" | "autoflush" => cfg.mode = DictationMode::AutoFlush,
                 "batch" => cfg.mode = DictationMode::Batch,
                 other => warnings.push(format!(
-                    "mode = '{other}' non valido (attesi 'auto_flush' | 'batch'); uso default 'auto_flush'"
+                    "mode = '{other}' invalid (expected 'auto_flush' | 'batch'); using default 'auto_flush'"
                 )),
             },
             "stt_backend" => match value.to_ascii_lowercase().as_str() {
                 "parakeet" => cfg.stt_backend = SttBackend::Parakeet,
                 "tinyasr" => cfg.stt_backend = SttBackend::TinyAsr,
                 other => warnings.push(format!(
-                    "stt_backend = '{other}' non valido (attesi 'parakeet' | 'tinyasr'); uso default {:?}",
+                    "stt_backend = '{other}' invalid (expected 'parakeet' | 'tinyasr'); using default {:?}",
                     cfg.stt_backend
                 )),
             },
@@ -470,7 +470,7 @@ pub fn parse_config_str_with_home(content: &str, home: Option<&str>) -> (Config,
                 "dotool" => cfg.inserter_backend = InserterBackend::Dotool,
                 "ydotool" => cfg.inserter_backend = InserterBackend::Ydotool,
                 other => warnings.push(format!(
-                    "inserter_backend = '{other}' non valido (attesi 'auto' | 'dotool' | 'ydotool'); uso default 'auto'"
+                    "inserter_backend = '{other}' invalid (expected 'auto' | 'dotool' | 'ydotool'); using default 'auto'"
                 )),
             },
             "dotool_client_bin" => {
@@ -491,7 +491,7 @@ pub fn parse_config_str_with_home(content: &str, home: Option<&str>) -> (Config,
             "tinyasr_lang" => {
                 if value.is_empty() {
                     warnings.push(format!(
-                        "tinyasr_lang vuoto; uso default '{}'",
+                        "tinyasr_lang empty; using default '{}'",
                         cfg.tinyasr_lang
                     ));
                 } else {
@@ -502,8 +502,8 @@ pub fn parse_config_str_with_home(content: &str, home: Option<&str>) -> (Config,
             "threads" => parse_field(key, value, &mut cfg.threads, &mut warnings),
             "sample_rate" => match value.parse::<u32>() {
                 Ok(v) if v > 0 => cfg.sample_rate = v,
-                Ok(_) => warnings.push(format!("sample_rate = {value} fuori range (> 0); uso default {}", cfg.sample_rate)),
-                Err(e) => warnings.push(format!("sample_rate = '{value}' non valido: {e}; uso default {}", cfg.sample_rate)),
+                Ok(_) => warnings.push(format!("sample_rate = {value} out of range (> 0); using default {}", cfg.sample_rate)),
+                Err(e) => warnings.push(format!("sample_rate = '{value}' invalid: {e}; using default {}", cfg.sample_rate)),
             },
             "frame_ms" => parse_field(key, value, &mut cfg.vad.frame_ms, &mut warnings),
             "silence_flush_ms" => parse_field(key, value, &mut cfg.vad.silence_flush_ms, &mut warnings),
@@ -522,7 +522,7 @@ pub fn parse_config_str_with_home(content: &str, home: Option<&str>) -> (Config,
                     "true" => true,
                     "false" => false,
                     other => {
-                        warnings.push(format!("{key} = '{other}' non e un booleano (atteso true/false); uso default"));
+                        warnings.push(format!("{key} = '{other}' is not a boolean (expected true/false); using default"));
                         continue;
                     }
                 };
@@ -532,7 +532,7 @@ pub fn parse_config_str_with_home(content: &str, home: Option<&str>) -> (Config,
                     cfg.vad.vad_debug = parsed;
                 }
             }
-            other => warnings.push(format!("chiave sconosciuta '{other}'; ignorata")),
+            other => warnings.push(format!("unknown key '{other}'; ignored")),
         }
     }
 
@@ -586,11 +586,11 @@ mod tests {
     #[test]
     fn parse_completo_con_commenti_virgolette_sezioni() {
         let toml = r#"
-# file di test completo
+# complete test file
 mode = "batch"
 
 [vad]
-frame_ms = 30          # commento inline
+frame_ms = 30          # inline comment
 silence_flush_ms = 500
 min_speech_ms = 300
 max_segment_ms = 10000
@@ -609,7 +609,7 @@ threads = 4
 sample_rate = 48000
 "#;
         let (cfg, warnings) = parse_config_str(toml);
-        assert!(warnings.is_empty(), "warning inattesi: {warnings:?}");
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
         assert_eq!(cfg.mode, DictationMode::Batch);
         assert_eq!(cfg.vad.frame_ms, 30);
         assert_eq!(cfg.vad.silence_flush_ms, 500);
@@ -634,7 +634,7 @@ sample_rate = 48000
     fn parse_parziale_con_default_inalterati() {
         let toml = "mode = \"auto_flush\"\nsilence_flush_ms = 1200\n";
         let (cfg, warnings) = parse_config_str(toml);
-        assert!(warnings.is_empty(), "warning inattesi: {warnings:?}");
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
         assert_eq!(cfg.mode, DictationMode::AutoFlush);
         assert_eq!(cfg.vad.silence_flush_ms, 1200);
         assert_eq!(cfg.vad.min_speech_ms, 400); // default
@@ -645,10 +645,10 @@ sample_rate = 48000
     fn parse_chiave_sconosciuta_e_valore_malformato_generano_warning() {
         let toml = "chiave_futura = 1\nframe_ms = 45\nthreads = \"abc\"\nsample_rate = 0\n";
         let (cfg, warnings) = parse_config_str(toml);
-        assert_eq!(warnings.len(), 3, "warning attesi: {warnings:?}");
-        assert_eq!(cfg.vad.frame_ms, 45); // campo valido ancora applicato
-        assert_eq!(cfg.threads, 8); // default mantenuto
-        assert_eq!(cfg.sample_rate, 16000); // default mantenuto
+        assert_eq!(warnings.len(), 3, "expected warnings: {warnings:?}");
+        assert_eq!(cfg.vad.frame_ms, 45); // valid field still applied
+        assert_eq!(cfg.threads, 8); // default kept
+        assert_eq!(cfg.sample_rate, 16000); // default kept
         assert!(warnings.iter().any(|w| w.contains("chiave_futura")));
         assert!(warnings.iter().any(|w| w.contains("threads")));
         assert!(warnings.iter().any(|w| w.contains("sample_rate")));
@@ -690,7 +690,7 @@ sample_rate = 48000
     fn validazione_smart_cut_oltre_meta_max_segment() {
         let (cfg, warnings) = parse_config_str("max_segment_ms = 4000\nsmart_cut_window_ms = 3000\n");
         assert_eq!(cfg.vad.smart_cut_window_ms, 2000); // default
-        assert_eq!(cfg.vad.max_segment_ms, 4000); // ancora valido (< 2*finestra default? no: 2000 <= 2000 ok)
+        assert_eq!(cfg.vad.max_segment_ms, 4000); // still valid (< 2 * default window? no: 2000 <= 2000 ok)
         assert!(warnings.iter().any(|w| w.contains("smart_cut_window_ms")));
     }
 
@@ -777,7 +777,7 @@ tinyasr_model_path = "/opt/models/custom.tzf"
 tinyasr_vad_path = "/opt/models/silero_vad.onnx"
 "#;
         let (cfg, warnings) = parse_config_str(toml);
-        assert!(warnings.is_empty(), "warning inattesi: {warnings:?}");
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
         assert_eq!(cfg.stt_backend, SttBackend::TinyAsr);
         assert_eq!(cfg.tinyasr_lang, "en");
         assert_eq!(cfg.tinyasr_model_path, PathBuf::from("/opt/models/custom.tzf"));
@@ -790,11 +790,11 @@ tinyasr_vad_path = "/opt/models/silero_vad.onnx"
     #[test]
     fn parse_stt_backend_case_insensitive_parakeet() {
         let (cfg, warnings) = parse_config_str("stt_backend = \"TinyASR\"\n");
-        assert!(warnings.is_empty(), "warning inattesi: {warnings:?}");
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
         assert_eq!(cfg.stt_backend, SttBackend::TinyAsr);
 
         let (cfg2, warnings2) = parse_config_str("stt_backend = \"Parakeet\"\n");
-        assert!(warnings2.is_empty(), "warning inattesi: {warnings2:?}");
+        assert!(warnings2.is_empty(), "unexpected warnings: {warnings2:?}");
         assert_eq!(cfg2.stt_backend, SttBackend::Parakeet);
     }
 
@@ -820,7 +820,7 @@ tinyasr_lid_path = ""
         assert_eq!(cfg.tinyasr_model_path, default.tinyasr_model_path);
         assert_eq!(cfg.tinyasr_vad_path, default.tinyasr_vad_path);
         assert_eq!(cfg.tinyasr_lid_path, default.tinyasr_lid_path);
-        assert_eq!(warnings.len(), 4, "warning attesi: {warnings:?}");
+        assert_eq!(warnings.len(), 4, "expected warnings: {warnings:?}");
         assert!(warnings.iter().any(|w| w.contains("tinyasr_lang")));
         assert!(warnings.iter().any(|w| w.contains("tinyasr_model_path")));
         assert!(warnings.iter().any(|w| w.contains("tinyasr_vad_path")));
@@ -831,7 +831,7 @@ tinyasr_lid_path = ""
     fn parse_tinyasr_path_espande_tilde_con_home() {
         let (cfg, warnings) =
             parse_config_str_with_home("tinyasr_model_path = \"~/m.tzf\"\n", Some("/home/test"));
-        assert!(warnings.is_empty(), "warning inattesi: {warnings:?}");
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
         assert_eq!(cfg.tinyasr_model_path, PathBuf::from("/home/test/m.tzf"));
     }
 
@@ -866,7 +866,7 @@ tinyasr_lid_path = ""
         ] {
             let toml = format!("inserter_backend = \"{input}\"\n");
             let (cfg, warnings) = parse_config_str(&toml);
-            assert!(warnings.is_empty(), "warning inattesi per '{input}': {warnings:?}");
+            assert!(warnings.is_empty(), "unexpected warnings for '{input}': {warnings:?}");
             assert_eq!(cfg.inserter_backend, expected);
         }
     }
@@ -886,7 +886,7 @@ ydotool_client_bin = "/usr/local/bin/ydotool"
 dotool_client_bin = "~/bin/dotoolc"
 "#;
         let (cfg, warnings) = parse_config_str(toml);
-        assert!(warnings.is_empty(), "warning inattesi: {warnings:?}");
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
         assert_eq!(cfg.ydotool_client_bin, PathBuf::from("/usr/local/bin/ydotool"));
         let expected_dotool = expand_tilde("~/bin/dotoolc", std::env::var("HOME").ok().as_deref());
         assert_eq!(cfg.dotool_client_bin, expected_dotool);
@@ -895,18 +895,18 @@ dotool_client_bin = "~/bin/dotoolc"
         let (cfg2, warnings2) = parse_config_str(toml_empty);
         assert_eq!(cfg2.ydotool_client_bin, PathBuf::from("ydotool"));
         assert_eq!(cfg2.dotool_client_bin, PathBuf::from("dotoolc"));
-        assert_eq!(warnings2.len(), 2, "warning attesi: {warnings2:?}");
+        assert_eq!(warnings2.len(), 2, "expected warnings: {warnings2:?}");
         assert!(warnings2.iter().any(|w| w.contains("ydotool_client_bin")));
         assert!(warnings2.iter().any(|w| w.contains("dotool_client_bin")));
     }
 
     #[test]
     fn set_config_key_in_toml_aggiorna_e_preserva_altre_righe() {
-        let input = "# commento\nstt_backend = \"tinyasr\"\ntinyasr_lang = \"auto\"\nsilence_flush_ms = 600\n";
+        let input = "# comment\nstt_backend = \"tinyasr\"\ntinyasr_lang = \"auto\"\nsilence_flush_ms = 600\n";
         let out = set_config_key_in_toml(input, "tinyasr_lang", "en");
         assert_eq!(
             out,
-            "# commento\nstt_backend = \"tinyasr\"\ntinyasr_lang = \"en\"\nsilence_flush_ms = 600\n"
+            "# comment\nstt_backend = \"tinyasr\"\ntinyasr_lang = \"en\"\nsilence_flush_ms = 600\n"
         );
     }
 

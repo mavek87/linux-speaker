@@ -1,52 +1,52 @@
-//! Inserimento del testo trascritto nel campo attivo (Task 04, Task 25).
+//! Insertion of transcribed text into the active field (Task 04, Task 25).
 //!
-//! Trait `TextInserter` + implementazioni `dotoolc type` e `ydotool type`,
-//! piu' helper puri di auto-detection nel `PATH`.
+//! `TextInserter` trait + `dotoolc type` and `ydotool type` implementations,
+//! plus pure auto-detection helpers for the `PATH`.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-/// Trait per l'inserimento del testo nel campo attivo.
+/// Trait for inserting text into the active field.
 pub trait TextInserter: Send + Sync {
     fn insert(&self, text: &str) -> Result<(), String>;
 }
 
-/// Implementazione MVP: invia `type <testo> \n` su stdin di `dotoolc`.
+/// MVP implementation: sends `type <text> \n` to `dotoolc` stdin.
 #[derive(Debug, Clone)]
 pub struct DotoolTypeInserter {
     pub dotool_client_bin: PathBuf,
 }
 
-/// Implementazione alternativa basata su `ydotool type -- <testo> `.
+/// Alternative implementation based on `ydotool type -- <text> `.
 #[derive(Debug, Clone)]
 pub struct YdotoolTypeInserter {
     pub ydotool_client_bin: PathBuf,
 }
 
-/// Normalizza il testo da digitare sostituendo `\r` e `\n` interni con spazi.
+/// Normalizes the text to type by replacing internal `\r` and `\n` with spaces.
 pub fn normalize_text_for_typing(text: &str) -> String {
     text.replace(['\r', '\n'], " ")
 }
 
-/// Formatta il payload per `dotoolc`:
-/// - sostituisce `\r` e `\n` interni con spazi;
-/// - aggiunge uno spazio finale per separare dettature consecutive;
-/// - termina con `\n`.
+/// Formats the payload for `dotoolc`:
+/// - replaces internal `\r` and `\n` with spaces;
+/// - appends a trailing space to separate consecutive dictations;
+/// - ends with `\n`.
 pub fn format_dotool_type_command(text: &str) -> String {
     let cleaned = normalize_text_for_typing(text);
     format!("type {cleaned} \n")
 }
 
-/// Costruisce gli argomenti per `ydotool`:
-/// `["type", "--", "<testo pulito> "]`.
-/// Il separatore `--` evita che testi che iniziano con `-` vengano trattati come flag.
+/// Builds the arguments for `ydotool`:
+/// `["type", "--", "<cleaned text> "]`.
+/// The `--` separator prevents text starting with `-` from being treated as a flag.
 pub fn build_ydotool_type_args(text: &str) -> Vec<String> {
     let cleaned = normalize_text_for_typing(text);
     vec!["type".to_string(), "--".to_string(), format!("{cleaned} ")]
 }
 
-/// Verifica se un path punta a un file regolare eseguibile (su Unix).
+/// Checks whether a path points to an executable regular file (on Unix).
 fn is_executable_file(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
@@ -65,7 +65,7 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
-/// Verifica se un binario e' disponibile come file eseguibile esplicito o nel `PATH`.
+/// Checks whether a binary is available as an explicit executable file or in the `PATH`.
 pub fn is_binary_available(bin: &Path) -> bool {
     if bin.as_os_str().is_empty() {
         return false;
@@ -82,7 +82,7 @@ pub fn is_binary_available(bin: &Path) -> bool {
     std::env::split_paths(&path_var).any(|dir| is_executable_file(&dir.join(bin)))
 }
 
-/// Rileva il backend preferito disponibile: prima `"dotool"`, poi `"ydotool"`.
+/// Detects the preferred available backend: `"dotool"` first, then `"ydotool"`.
 pub fn detect_inserter_kind(dotool_bin: &Path, ydotool_bin: &Path) -> Option<&'static str> {
     if is_binary_available(dotool_bin) {
         Some("dotool")
@@ -99,7 +99,7 @@ fn check_process_output(bin: &Path, output: Output) -> Result<(), String> {
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr);
         Err(format!(
-            "{} uscito con {}: {}",
+            "{} exited with {}: {}",
             bin.display(),
             output.status,
             stderr.trim()
@@ -121,7 +121,7 @@ impl TextInserter for DotoolTypeInserter {
             .spawn()
             .map_err(|e| {
                 format!(
-                    "avvio {} fallito: {e}",
+                    "failed to start {}: {e}",
                     self.dotool_client_bin.display()
                 )
             })?;
@@ -130,18 +130,18 @@ impl TextInserter for DotoolTypeInserter {
         if let Some(mut stdin) = child.stdin.take() {
             if let Err(e) = stdin.write_all(payload.as_bytes()) {
                 write_err = Some(format!(
-                    "scrittura stdin verso {} fallita: {e}",
+                    "failed to write stdin to {}: {e}",
                     self.dotool_client_bin.display()
                 ));
             }
-            // Chiude il pipe verso il figlio anche in caso di errore.
+            // Close the pipe to the child even on error.
             drop(stdin);
         }
 
-        // Attende sempre il processo per raccogliere stderr ed evitare zombie.
+        // Always wait for the process to collect stderr and avoid zombies.
         let output = child.wait_with_output().map_err(|e| {
             format!(
-                "attesa di {} fallita: {e}",
+                "waiting for {} failed: {e}",
                 self.dotool_client_bin.display()
             )
         })?;
@@ -173,7 +173,7 @@ impl TextInserter for YdotoolTypeInserter {
             .output()
             .map_err(|e| {
                 format!(
-                    "avvio {} fallito: {e}",
+                    "failed to start {}: {e}",
                     self.ydotool_client_bin.display()
                 )
             })?;
@@ -229,7 +229,7 @@ mod tests {
         let inserter = DotoolTypeInserter {
             dotool_client_bin: PathBuf::from("/binario/inesistente-dotoolc"),
         };
-        let err = inserter.insert("ciao").expect_err("deve fallire");
+        let err = inserter.insert("ciao").expect_err("should fail");
         assert!(err.contains("/binario/inesistente-dotoolc"));
     }
 
@@ -285,7 +285,7 @@ mod tests {
         let inserter = YdotoolTypeInserter {
             ydotool_client_bin: PathBuf::from("/binario/inesistente-ydotool"),
         };
-        let err = inserter.insert("ciao").expect_err("deve fallire");
+        let err = inserter.insert("ciao").expect_err("should fail");
         assert!(err.contains("/binario/inesistente-ydotool"));
     }
 
@@ -295,14 +295,14 @@ mod tests {
             "linux-speaker-test-bin-{}",
             std::process::id()
         ));
-        std::fs::write(&temp_path, b"").expect("creazione file temporaneo");
+        std::fs::write(&temp_path, b"").expect("create temporary file");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let not_exec = is_binary_available(&temp_path);
             assert!(!not_exec);
             std::fs::set_permissions(&temp_path, std::fs::Permissions::from_mode(0o755))
-                .expect("impostazione permessi eseguibili");
+                .expect("set executable permissions");
         }
         let exists = is_binary_available(&temp_path);
         let _ = std::fs::remove_file(&temp_path);
@@ -320,16 +320,16 @@ mod tests {
         let ydotool_tmp = std::env::temp_dir().join(format!("linux-speaker-ydotool-{pid}"));
         let missing = Path::new("/binario/inesistente-linux-speaker");
 
-        std::fs::write(&dotool_tmp, b"").expect("creazione dotool temporaneo");
-        std::fs::write(&ydotool_tmp, b"").expect("creazione ydotool temporaneo");
+        std::fs::write(&dotool_tmp, b"").expect("create temporary dotool");
+        std::fs::write(&ydotool_tmp, b"").expect("create temporary ydotool");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let perms = std::fs::Permissions::from_mode(0o755);
             std::fs::set_permissions(&dotool_tmp, perms.clone())
-                .expect("permessi dotool temporaneo");
+                .expect("temporary dotool permissions");
             std::fs::set_permissions(&ydotool_tmp, perms)
-                .expect("permessi ydotool temporaneo");
+                .expect("temporary ydotool permissions");
         }
 
         let both = detect_inserter_kind(&dotool_tmp, &ydotool_tmp);

@@ -1,7 +1,7 @@
-//! Backend di trascrizione opzionale basato su `dkaraush/tinyasr` (modalita batch).
+//! Optional transcription backend based on `dkaraush/tinyasr` (batch mode).
 //!
-//! Carica `tinyasr::Models` una sola volta all'avvio ed esegue `Transcription`
-//! (append-only, deterministico, 0 MB VRAM) dietro il trait `Transcriber`.
+//! Loads `tinyasr::Models` once at startup and runs `Transcription`
+//! (append-only, deterministic, 0 MB VRAM) behind the `Transcriber` trait.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,13 +16,13 @@ const DEFAULT_THREADS: usize = 8;
 const DEFAULT_FALLBACK_LANG: &str = "it";
 const DOWNLOAD_SCRIPT_HINT: &str = "./scripts/download-tinyasr-models.sh";
 
-/// Decodifica un buffer WAV PCM16 mono standard in campioni `f32` normalizzati
-/// nell'intervallo `[-1.0, 1.0]` e restituisce `(campioni, sample_rate)`.
+/// Decodes a standard mono PCM16 WAV buffer into `f32` samples normalized
+/// in the `[-1.0, 1.0]` range and returns `(samples, sample_rate)`.
 ///
-/// Gestisce la presenza di chunk extra prima o dopo `fmt ` e `data`.
+/// Handles extra chunks before or after `fmt ` and `data`.
 pub fn decode_wav_pcm16_to_f32(wav_bytes: &[u8]) -> Result<(Vec<f32>, u32), String> {
     if wav_bytes.len() < 12 || &wav_bytes[0..4] != b"RIFF" || &wav_bytes[8..12] != b"WAVE" {
-        return Err("header WAV RIFF/WAVE non valido o buffer troppo corto".to_string());
+        return Err("invalid RIFF/WAVE WAV header or buffer too short".to_string());
     }
 
     let mut pos: usize = 12;
@@ -36,33 +36,33 @@ pub fn decode_wav_pcm16_to_f32(wav_bytes: &[u8]) -> Result<(Vec<f32>, u32), Stri
         let id = &wav_bytes[pos..pos + 4];
         let size_bytes: [u8; 4] = wav_bytes[pos + 4..pos + 8]
             .try_into()
-            .map_err(|_| "dimensione chunk WAV illeggibile".to_string())?;
+            .map_err(|_| "unreadable WAV chunk size".to_string())?;
         let chunk_size = u32::from_le_bytes(size_bytes) as usize;
         pos += 8;
 
         let end = pos
             .checked_add(chunk_size)
-            .ok_or_else(|| "dimensione chunk WAV in overflow".to_string())?;
+            .ok_or_else(|| "WAV chunk size overflow".to_string())?;
         if end > wav_bytes.len() {
-            return Err("buffer WAV troncato dentro un chunk".to_string());
+            return Err("WAV buffer truncated inside a chunk".to_string());
         }
 
         if id == b"fmt " {
             if chunk_size < 16 {
-                return Err("chunk WAV 'fmt ' troppo corto".to_string());
+                return Err("WAV 'fmt ' chunk too short".to_string());
             }
             let fmt_bytes: [u8; 2] = wav_bytes[pos..pos + 2]
                 .try_into()
-                .map_err(|_| "campo audio_format WAV illeggibile".to_string())?;
+                .map_err(|_| "unreadable WAV audio_format field".to_string())?;
             let ch_bytes: [u8; 2] = wav_bytes[pos + 2..pos + 4]
                 .try_into()
-                .map_err(|_| "campo channels WAV illeggibile".to_string())?;
+                .map_err(|_| "unreadable WAV channels field".to_string())?;
             let sr_bytes: [u8; 4] = wav_bytes[pos + 4..pos + 8]
                 .try_into()
-                .map_err(|_| "campo sample_rate WAV illeggibile".to_string())?;
+                .map_err(|_| "unreadable WAV sample_rate field".to_string())?;
             let bps_bytes: [u8; 2] = wav_bytes[pos + 14..pos + 16]
                 .try_into()
-                .map_err(|_| "campo bits_per_sample WAV illeggibile".to_string())?;
+                .map_err(|_| "unreadable WAV bits_per_sample field".to_string())?;
 
             audio_format = Some(u16::from_le_bytes(fmt_bytes));
             channels = Some(u16::from_le_bytes(ch_bytes));
@@ -70,27 +70,27 @@ pub fn decode_wav_pcm16_to_f32(wav_bytes: &[u8]) -> Result<(Vec<f32>, u32), Stri
             bits_per_sample = Some(u16::from_le_bytes(bps_bytes));
         } else if id == b"data" {
             if chunk_size % 2 != 0 {
-                return Err("chunk WAV 'data' con lunghezza dispari".to_string());
+                return Err("WAV 'data' chunk with odd length".to_string());
             }
             pcm_bytes = Some(&wav_bytes[pos..end]);
         }
 
-        // Allineamento RIFF a parola pari (2 byte).
+        // RIFF word alignment to even boundary (2 bytes).
         pos = end.saturating_add(chunk_size & 1);
     }
 
-    let fmt = audio_format.ok_or_else(|| "chunk WAV 'fmt ' mancante".to_string())?;
-    let ch = channels.ok_or_else(|| "numero canali WAV mancante".to_string())?;
-    let sr = sample_rate.ok_or_else(|| "sample rate WAV mancante".to_string())?;
-    let bps = bits_per_sample.ok_or_else(|| "profondita bit WAV mancante".to_string())?;
+    let fmt = audio_format.ok_or_else(|| "missing WAV 'fmt ' chunk".to_string())?;
+    let ch = channels.ok_or_else(|| "missing WAV channel count".to_string())?;
+    let sr = sample_rate.ok_or_else(|| "missing WAV sample rate".to_string())?;
+    let bps = bits_per_sample.ok_or_else(|| "missing WAV bit depth".to_string())?;
 
     if fmt != 1 || ch != 1 || bps != 16 {
         return Err(format!(
-            "formato WAV non supportato: format={fmt}, channels={ch}, bits={bps} (atteso PCM=1, mono=1, 16 bit)"
+            "unsupported WAV format: format={fmt}, channels={ch}, bits={bps} (expected PCM=1, mono=1, 16-bit)"
         ));
     }
 
-    let raw = pcm_bytes.ok_or_else(|| "chunk WAV 'data' mancante".to_string())?;
+    let raw = pcm_bytes.ok_or_else(|| "missing WAV 'data' chunk".to_string())?;
     let mut samples = Vec::with_capacity(raw.len() / 2);
     for pair in raw.as_chunks::<2>().0 {
         let s = i16::from_le_bytes([pair[0], pair[1]]);
@@ -100,7 +100,7 @@ pub fn decode_wav_pcm16_to_f32(wav_bytes: &[u8]) -> Result<(Vec<f32>, u32), Stri
     Ok((samples, sr))
 }
 
-/// Concatena le parole restituite da `tinyasr` rispettando il flag `join`.
+/// Joins the words returned by `tinyasr`, respecting the `join` flag.
 fn join_words(words: &[Word]) -> String {
     let mut out = String::new();
     for w in words {
@@ -112,9 +112,9 @@ fn join_words(words: &[Word]) -> String {
     out
 }
 
-/// Backend di trascrizione locale `tinyasr` in modalita batch (`Transcription`),
-/// con supporto opzionale al rilevamento automatico della lingua tramite `tinylid`
-/// e cambio lingua a caldo dalla tray icon.
+/// Local `tinyasr` transcription backend in batch mode (`Transcription`),
+/// with optional automatic language detection via `tinylid`
+/// and live language switching from the tray icon.
 pub struct TinyAsrTranscriber {
     models: Models,
     lid_path: Option<PathBuf>,
@@ -124,25 +124,25 @@ pub struct TinyAsrTranscriber {
 
 fn load_lid_model(lid_path: Option<&Path>) -> Result<LidModel, String> {
     let path = lid_path.ok_or_else(|| {
-        format!("tinyasr_lang = \"auto\" richiede tinylid.bin; esegui {DOWNLOAD_SCRIPT_HINT}")
+        format!("tinyasr_lang = \"auto\" requires tinylid.bin; run {DOWNLOAD_SCRIPT_HINT}")
     })?;
     if !path.exists() {
         return Err(format!(
-            "modello TinyLID non trovato in {}; esegui {DOWNLOAD_SCRIPT_HINT}",
+            "TinyLID model not found in {}; run {DOWNLOAD_SCRIPT_HINT}",
             path.display()
         ));
     }
     let bytes = fs::read(path)
-        .map_err(|err| format!("impossibile leggere modello TinyLID {}: {err}", path.display()))?;
+        .map_err(|err| format!("failed to read TinyLID model {}: {err}", path.display()))?;
     let mut lid_model = LidModel::from_bytes(&bytes)
-        .map_err(|err| format!("errore caricamento modello TinyLID {}: {err}", path.display()))?;
+        .map_err(|err| format!("failed to load TinyLID model {}: {err}", path.display()))?;
     lid_model.set_threads(DEFAULT_THREADS);
     Ok(lid_model)
 }
 
 impl TinyAsrTranscriber {
-    /// Verifica i percorsi dei modelli e carica `tinyasr::Models` (e `tinylid` se `lang == "auto"`)
-    /// una sola volta.
+    /// Verifies model paths and loads `tinyasr::Models` (and `tinylid` if `lang == "auto"`)
+    /// once.
     pub fn new(
         model_path: &Path,
         vad_path: &Path,
@@ -151,20 +151,20 @@ impl TinyAsrTranscriber {
     ) -> Result<Self, String> {
         if !model_path.exists() {
             return Err(format!(
-                "modello tinyasr non trovato in {}; esegui {DOWNLOAD_SCRIPT_HINT}",
+                "tinyasr model not found in {}; run {DOWNLOAD_SCRIPT_HINT}",
                 model_path.display()
             ));
         }
         if !vad_path.exists() {
             return Err(format!(
-                "modello VAD tinyasr non trovato in {}; esegui {DOWNLOAD_SCRIPT_HINT}",
+                "tinyasr VAD model not found in {}; run {DOWNLOAD_SCRIPT_HINT}",
                 vad_path.display()
             ));
         }
 
         let mut models = Models::load_file(model_path, vad_path).map_err(|err| {
             format!(
-                "errore caricamento modelli tinyasr ({}, {}): {err}",
+                "failed to load tinyasr models ({}, {}): {err}",
                 model_path.display(),
                 vad_path.display()
             )
@@ -197,12 +197,12 @@ impl TinyAsrTranscriber {
             if let Ok(guard) = self.lid.lock() {
                 if let Some(lid) = guard.as_ref() {
                     if let Some((detected, prob)) = lid.detect(pcm, &candidates) {
-                        eprintln!("[tinyasr] lingua rilevata: {detected} (p={prob:.2})");
+                        eprintln!("[tinyasr] detected language: {detected} (p={prob:.2})");
                         return detected;
                     }
                 }
             }
-            eprintln!("[tinyasr] lingua non determinata, fallback a '{DEFAULT_FALLBACK_LANG}'");
+            eprintln!("[tinyasr] language not determined, falling back to '{DEFAULT_FALLBACK_LANG}'");
             return candidates
                 .iter()
                 .copied()
@@ -218,17 +218,17 @@ impl TinyAsrTranscriber {
 impl Transcriber for TinyAsrTranscriber {
     fn transcribe(&self, wav_path: &Path) -> Result<String, String> {
         let wav_bytes = fs::read(wav_path)
-            .map_err(|err| format!("impossibile leggere WAV {}: {err}", wav_path.display()))?;
+            .map_err(|err| format!("failed to read WAV {}: {err}", wav_path.display()))?;
         let (pcm, sample_rate) = decode_wav_pcm16_to_f32(&wav_bytes)?;
         if sample_rate != SAMPLE_RATE {
             return Err(format!(
-                "sample rate WAV non supportato: {sample_rate} Hz (atteso {SAMPLE_RATE} Hz)"
+                "unsupported WAV sample rate: {sample_rate} Hz (expected {SAMPLE_RATE} Hz)"
             ));
         }
 
         let lang = self.resolve_lang(&pcm);
         let mut tr = Transcription::new(&self.models, &lang, DEFAULT_BEAM)
-            .map_err(|err| format!("tinyasr Transcription::new fallito: {err}"))?;
+            .map_err(|err| format!("tinyasr Transcription::new failed: {err}"))?;
         tr.push(&pcm);
         tr.finish();
 
@@ -245,7 +245,7 @@ impl Transcriber for TinyAsrTranscriber {
         let is_auto = normalized == "auto";
         if !is_auto && !self.models.langs().iter().any(|l| l == &normalized) {
             return Err(format!(
-                "lingua TinyASR '{lang}' non supportata (disponibili: auto, {})",
+                "unsupported TinyASR language '{lang}' (available: auto, {})",
                 self.models.langs().join(", ")
             ));
         }
@@ -254,7 +254,7 @@ impl Transcriber for TinyAsrTranscriber {
             let mut guard = self
                 .lid
                 .lock()
-                .map_err(|_| "lock TinyLID corrotto".to_string())?;
+                .map_err(|_| "TinyLID lock poisoned".to_string())?;
             if guard.is_none() {
                 *guard = Some(load_lid_model(self.lid_path.as_deref())?);
             }
@@ -262,7 +262,7 @@ impl Transcriber for TinyAsrTranscriber {
         let mut lang_guard = self
             .lang
             .write()
-            .map_err(|_| "lock lingua corrotto".to_string())?;
+            .map_err(|_| "language lock poisoned".to_string())?;
         *lang_guard = normalized;
         Ok(())
     }
@@ -278,7 +278,7 @@ mod tests {
         let input: [i16; 5] = [0, 16384, -16384, 32767, -32768];
         let wav = encode_wav_pcm16(&input, 16000);
 
-        let (samples, sr) = decode_wav_pcm16_to_f32(&wav).expect("decodifica valida attesa");
+        let (samples, sr) = decode_wav_pcm16_to_f32(&wav).expect("valid decode expected");
         assert_eq!(sr, 16000);
         assert_eq!(samples.len(), input.len());
 
@@ -293,8 +293,8 @@ mod tests {
         let input: [i16; 2] = [8192, -8192];
         let mut wav = encode_wav_pcm16(&input, 16000);
 
-        // Inserisce un chunk JUNK (payload dispari da 3 byte + 1 byte di padding RIFF)
-        // subito dopo il chunk `fmt ` (offset 36).
+        // Inserts a JUNK chunk (3-byte odd payload + 1 byte of RIFF padding)
+        // right after the `fmt ` chunk (offset 36).
         let mut junk = Vec::new();
         junk.extend_from_slice(b"JUNK");
         junk.extend_from_slice(&3u32.to_le_bytes());
@@ -303,7 +303,7 @@ mod tests {
         wav[4..8].copy_from_slice(&new_riff_size.to_le_bytes());
         wav.splice(36..36, junk);
 
-        let (samples, sr) = decode_wav_pcm16_to_f32(&wav).expect("decodifica con chunk extra attesa");
+        let (samples, sr) = decode_wav_pcm16_to_f32(&wav).expect("decode with extra chunk expected");
         assert_eq!(sr, 16000);
         assert_eq!(samples.len(), 2);
         assert!((samples[0] - 0.25).abs() < 1e-6);
@@ -341,10 +341,10 @@ mod tests {
             "auto".to_string(),
         )
         .err()
-        .expect("errore atteso per modello mancante");
+        .expect("error expected for missing model");
         assert!(
             err.contains("download-tinyasr-models.sh"),
-            "messaggio atteso con riferimento allo script di download, ricevuto: {err}"
+            "expected message referencing the download script, got: {err}"
         );
     }
 }

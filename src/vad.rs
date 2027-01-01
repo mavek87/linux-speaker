@@ -1,16 +1,16 @@
-//! Modulo VAD (Voice Activity Detection) puro e deterministico basato su RMS.
+//! Pure, deterministic RMS-based VAD (Voice Activity Detection) module.
 //!
-//! Zero I/O, zero thread, zero dipendenze esterne: opera esclusivamente su `&[i16]`.
-//! Vedi docs/design-auto-flush.md sezione 5.
+//! Zero I/O, zero threads, zero external dependencies: operates exclusively on `&[i16]`.
+//! See docs/design-auto-flush.md section 5.
 
 use std::collections::VecDeque;
 
 use crate::config::VadConfig;
 
-/// Rapporto tra soglia di chiusura (`stop_th`) e `min_speech_rms` (isteresi di fallback).
+/// Ratio between closing threshold (`stop_th`) and `min_speech_rms` (fallback hysteresis).
 const STOP_THRESHOLD_FALLBACK_RATIO: f32 = 0.6;
 
-/// Stato interno della macchina a stati VAD.
+/// Internal state of the VAD state machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VadState {
     Silence,
@@ -18,7 +18,7 @@ pub enum VadState {
     TrailingSilence,
 }
 
-/// Snapshot leggero dello stato VAD per diagnostica (`vad_debug`).
+/// Lightweight VAD state snapshot for diagnostics (`vad_debug`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VadDebugInfo {
     pub rms: f32,
@@ -28,8 +28,8 @@ pub struct VadDebugInfo {
     pub state: VadState,
 }
 
-/// Calcola l'energia RMS normalizzata in `[0.0, 1.0]` di una slice PCM `i16`.
-/// Ritorna `0.0` se la slice e vuota.
+/// Computes the normalized RMS energy in `[0.0, 1.0]` of an `i16` PCM slice.
+/// Returns `0.0` if the slice is empty.
 pub fn compute_rms(samples: &[i16]) -> f32 {
     if samples.is_empty() {
         return 0.0;
@@ -44,7 +44,7 @@ pub fn compute_rms(samples: &[i16]) -> f32 {
     (sum_sq / (samples.len() as f64)).sqrt() as f32
 }
 
-/// Converte una durata in millisecondi in numero di frame (arrotondato per eccesso).
+/// Converts a duration in milliseconds to a number of frames (rounded up).
 fn ms_to_frames(ms: u32, frame_ms: u32) -> usize {
     if frame_ms == 0 {
         return 0;
@@ -52,7 +52,7 @@ fn ms_to_frames(ms: u32, frame_ms: u32) -> usize {
     (ms as u64).div_ceil(frame_ms as u64) as usize
 }
 
-/// Appiattisce una slice di coppie `(frame, rms)` in un unico buffer PCM contiguo.
+/// Flattens a slice of `(frame, rms)` pairs into a single contiguous PCM buffer.
 fn flatten_frames(frames: &[(Vec<i16>, f32)]) -> Vec<i16> {
     let total: usize = frames.iter().map(|(f, _)| f.len()).sum();
     let mut out = Vec::with_capacity(total);
@@ -62,8 +62,8 @@ fn flatten_frames(frames: &[(Vec<i16>, f32)]) -> Vec<i16> {
     out
 }
 
-/// Segmentatore vocale con stima adattiva del rumore di fondo (EMA),
-/// isteresi a doppia soglia, pre-roll, post-roll e taglio smart su `max_segment_ms`.
+/// Speech segmenter with adaptive background noise estimation (EMA),
+/// dual-threshold hysteresis, pre-roll, post-roll and smart cut on `max_segment_ms`.
 pub struct VadSegmenter {
     config: VadConfig,
     frame_samples: usize,
@@ -87,7 +87,7 @@ pub struct VadSegmenter {
 }
 
 impl VadSegmenter {
-    /// Crea un nuovo `VadSegmenter` a partire dalla configurazione e dalla frequenza di campionamento.
+    /// Creates a new `VadSegmenter` from the configuration and sample rate.
     pub fn new(config: VadConfig, sample_rate: u32) -> Self {
         let frame_samples = ((sample_rate as u64) * (config.frame_ms as u64) / 1000) as usize;
         let silence_flush_frames = ms_to_frames(config.silence_flush_ms, config.frame_ms);
@@ -120,13 +120,13 @@ impl VadSegmenter {
         }
     }
 
-    /// Numero di campioni attesi per singolo frame (`sample_rate * frame_ms / 1000`).
+    /// Number of samples expected per frame (`sample_rate * frame_ms / 1000`).
     pub fn frame_samples(&self) -> usize {
         self.frame_samples
     }
 
-    /// Alimenta un frame PCM.
-    /// Ritorna `Some(Vec<i16>)` quando un segmento e pronto per la trascrizione.
+    /// Feeds a PCM frame.
+    /// Returns `Some(Vec<i16>)` when a segment is ready for transcription.
     pub fn push_frame(&mut self, frame: &[i16]) -> Option<Vec<i16>> {
         if frame.is_empty() {
             return None;
@@ -196,8 +196,8 @@ impl VadSegmenter {
         }
     }
 
-    /// Chiude la sessione corrente e restituisce l'eventuale segmento residuo valido
-    /// (troncando l'eventuale coda di silenzio oltre `post_roll_frames`).
+    /// Closes the current session and returns any valid residual segment
+    /// (truncating any silence tail beyond `post_roll_frames`).
     pub fn finish(&mut self) -> Option<Vec<i16>> {
         if self.state != VadState::Silence && self.speech_frames >= self.min_speech_frames {
             Some(self.take_segment_with_post_roll())
@@ -207,7 +207,7 @@ impl VadSegmenter {
         }
     }
 
-    /// Restituisce uno snapshot leggero dello stato e delle soglie correnti.
+    /// Returns a lightweight snapshot of the current state and thresholds.
     pub fn debug_snapshot(&self) -> VadDebugInfo {
         VadDebugInfo {
             rms: self.last_rms,
@@ -341,19 +341,19 @@ mod tests {
         VadConfig::default()
     }
 
-    /// Genera un frame costante (onda continua / DC) di ampiezza `amp`.
+    /// Generates a constant (DC) frame of amplitude `amp`.
     fn const_frame(len: usize, amp: i16) -> Vec<i16> {
         vec![amp; len]
     }
 
-    /// Genera un'onda quadra simmetrica di ampiezza `amp` (RMS esatto = `amp / 32768.0`).
+    /// Generates a symmetric square wave of amplitude `amp` (exact RMS = `amp / 32768.0`).
     fn square_frame(len: usize, amp: i16) -> Vec<i16> {
         (0..len)
             .map(|i| if i % 2 == 0 { amp } else { -amp })
             .collect()
     }
 
-    /// Converte una RMS desiderata in ampiezza `i16` per onda quadra.
+    /// Converts a desired RMS into an `i16` amplitude for a square wave.
     fn rms_to_amp(target_rms: f32) -> i16 {
         (target_rms * 32768.0).round().clamp(0.0, 32767.0) as i16
     }
@@ -373,18 +373,18 @@ mod tests {
         assert_eq!(compute_rms(&[]), 0.0);
         assert_eq!(compute_rms(&vec![0i16; 320]), 0.0);
 
-        // Onda quadra con ampiezza 16384 -> RMS = 0.5 esattamente.
+        // Square wave with amplitude 16384 -> RMS = 0.5 exactly.
         let half = square_frame(320, 16384);
         let rms_half = compute_rms(&half);
-        assert!((rms_half - 0.5).abs() < 1e-5, "atteso ~0.5, ottenuto {rms_half}");
+        assert!((rms_half - 0.5).abs() < 1e-5, "expected ~0.5, got {rms_half}");
 
-        // Ampiezza costante nota ~0.1.
+        // Known constant amplitude ~0.1.
         let amp = rms_to_amp(0.1);
         let tenth = const_frame(320, amp);
         let rms_tenth = compute_rms(&tenth);
         assert!(
             (rms_tenth - 0.1).abs() < 1e-3,
-            "atteso ~0.1, ottenuto {rms_tenth}"
+            "expected ~0.1, got {rms_tenth}"
         );
     }
 
@@ -416,7 +416,7 @@ mod tests {
         let silence = const_frame(n, 0);
         let voice = square_frame(n, rms_to_amp(0.1));
 
-        // 500 ms silenzio, 200 ms voce (10 frame < 20 frame = 400 ms), 1200 ms silenzio.
+        // 500 ms silence, 200 ms speech (10 frames < 20 frames = 400 ms), 1200 ms silence.
         assert!(push_n(&mut seg, &silence, 25).is_empty());
         assert!(push_n(&mut seg, &voice, 10).is_empty());
         assert!(push_n(&mut seg, &silence, 60).is_empty());
@@ -434,11 +434,11 @@ mod tests {
         let silence = const_frame(n, 0);
         let voice = square_frame(n, rms_to_amp(0.1));
 
-        // 1 s di silenzio (riempie tutto il pre-roll da 300 ms = 15 frame).
+        // 1 s silence (fills the entire 300 ms = 15-frame pre-roll).
         assert!(push_n(&mut seg, &silence, 50).is_empty());
-        // 1 s di voce (50 frame).
+        // 1 s speech (50 frames).
         assert!(push_n(&mut seg, &voice, 50).is_empty());
-        // 1 s di silenzio (50 frame >= silence_flush 45 frame -> flush al 45esimo).
+        // 1 s silence (50 frames >= silence_flush 45 frames -> flush at the 45th).
         let emitted = push_n(&mut seg, &silence, 50);
 
         assert_eq!(emitted.len(), 1);
@@ -446,14 +446,14 @@ mod tests {
         assert_eq!(
             emitted[0].len(),
             expected_frames * n,
-            "lunghezza attesa: {expected_frames} frame"
+            "expected length: {expected_frames} frames"
         );
-        // Il pre-roll iniziale e silenzio, la parte centrale contiene voce.
+        // The initial pre-roll is silence, the middle part contains speech.
         assert_eq!(compute_rms(&emitted[0][..pre_roll_frames * n]), 0.0);
         assert!(
             compute_rms(&emitted[0][pre_roll_frames * n..(pre_roll_frames + 50) * n]) > 0.09
         );
-        // La coda di post-roll e silenzio.
+        // The post-roll tail is silence.
         assert_eq!(
             compute_rms(&emitted[0][(pre_roll_frames + 50) * n..]),
             0.0
@@ -468,10 +468,10 @@ mod tests {
         let voice = square_frame(n, rms_to_amp(0.1));
 
         assert!(push_n(&mut seg, &silence, 20).is_empty());
-        assert!(push_n(&mut seg, &voice, 25).is_empty()); // 500 ms voce
-        assert!(push_n(&mut seg, &silence, 15).is_empty()); // 300 ms pausa (< 900 ms)
-        assert!(push_n(&mut seg, &voice, 25).is_empty()); // 500 ms voce
-        let emitted = push_n(&mut seg, &silence, 50); // 1000 ms pausa -> 1 solo segmento
+        assert!(push_n(&mut seg, &voice, 25).is_empty()); // 500 ms speech
+        assert!(push_n(&mut seg, &silence, 15).is_empty()); // 300 ms pause (< 900 ms)
+        assert!(push_n(&mut seg, &voice, 25).is_empty()); // 500 ms speech
+        let emitted = push_n(&mut seg, &silence, 50); // 1000 ms pause -> only 1 segment
 
         assert_eq!(emitted.len(), 1);
         let pre_roll_frames = 15;
@@ -486,28 +486,28 @@ mod tests {
         let noise = square_frame(n, rms_to_amp(0.015));
         let loud_voice = square_frame(n, rms_to_amp(0.1));
 
-        // 200 frame (4 s) di rumore costante RMS 0.015: non deve mai scattare.
+        // 200 frames (4 s) of constant noise RMS 0.015: must never trigger.
         let emitted = push_n(&mut seg, &noise, 200);
         assert!(emitted.is_empty());
         let snap = seg.debug_snapshot();
         assert_eq!(snap.state, VadState::Silence);
         assert!(
             (snap.noise_floor - 0.015).abs() < 0.002,
-            "noise_floor atteso ~0.015, ottenuto {}",
+            "expected noise_floor ~0.015, got {}",
             snap.noise_floor
         );
         assert!(
             snap.start_threshold > 0.032,
-            "start_threshold deve scalare sopra 0.015 * 2.5, ottenuto {}",
+            "start_threshold must scale above 0.015 * 2.5, got {}",
             snap.start_threshold
         );
 
-        // Un suono debole sotto start_threshold adattiva (es. 0.025) non deve scattare.
+        // A weak sound below the adaptive start_threshold (e.g. 0.025) must not trigger.
         let soft = square_frame(n, rms_to_amp(0.025));
         assert!(push_n(&mut seg, &soft, 5).is_empty());
         assert_eq!(seg.debug_snapshot().state, VadState::Silence);
 
-        // La voce vera (0.1) invece scatta subito.
+        // Real speech (0.1) however triggers immediately.
         assert!(push_n(&mut seg, &loud_voice, 30).is_empty());
         assert_eq!(seg.debug_snapshot().state, VadState::Speaking);
     }
@@ -518,16 +518,16 @@ mod tests {
         let n = seg.frame_samples();
         let silence = const_frame(n, 0);
         let voice = square_frame(n, rms_to_amp(0.05));
-        // Valore tra stop_th (0.0072) e start_th (0.012): isteresi bassa, non silenzio.
+        // Value between stop_th (0.0072) and start_th (0.012): low hysteresis, not silence.
         let soft = square_frame(n, rms_to_amp(0.009));
 
         assert!(push_n(&mut seg, &silence, 20).is_empty());
         assert!(push_n(&mut seg, &voice, 25).is_empty());
-        // Una breve valle sotto stop_th entra in TrailingSilence.
+        // A brief dip below stop_th enters TrailingSilence.
         assert!(push_n(&mut seg, &silence, 1).is_empty());
         assert_eq!(seg.debug_snapshot().state, VadState::TrailingSilence);
-        // 1 s di voce debole (50 frame > silence_flush 45) tra stop_th e start_th
-        // deve riportare in Speaking, non chiudere il segmento.
+        // 1 s of weak speech (50 frames > silence_flush 45) between stop_th and start_th
+        // must return to Speaking, not close the segment.
         assert!(push_n(&mut seg, &soft, 50).is_empty());
         assert_eq!(seg.debug_snapshot().state, VadState::Speaking);
         assert!(push_n(&mut seg, &voice, 25).is_empty());
@@ -550,11 +550,11 @@ mod tests {
         assert!((snap.start_threshold - 0.02).abs() < 1e-6);
         assert!((snap.stop_threshold - 0.012).abs() < 1e-6);
 
-        // Appena supera la soglia fissa 0.02, entra in Speaking.
+        // As soon as it exceeds the fixed 0.02 threshold, it enters Speaking.
         let above = square_frame(n, rms_to_amp(0.022));
         assert!(push_n(&mut seg, &above, 25).is_empty());
         assert_eq!(seg.debug_snapshot().state, VadState::Speaking);
-        // Resta in Speaking anche se scende tra stop_th (0.012) e start_th (0.02) per isteresi.
+        // Stays in Speaking even if it drops between stop_th (0.012) and start_th (0.02) due to hysteresis.
         let mid = square_frame(n, rms_to_amp(0.015));
         assert!(push_n(&mut seg, &mid, 5).is_empty());
         assert_eq!(seg.debug_snapshot().state, VadState::Speaking);
@@ -564,29 +564,29 @@ mod tests {
     fn taglio_smart_su_max_segment_ms_taglia_sulla_valle_di_energia() {
         let mut cfg = test_config();
         cfg.max_segment_ms = 6000; // 300 frame
-        cfg.smart_cut_window_ms = 2000; // ultimi 100 frame (indici 200..300)
+        cfg.smart_cut_window_ms = 2000; // last 100 frames (indices 200..300)
         cfg.pre_roll_ms = 0;
         let mut seg = VadSegmenter::new(cfg, SAMPLE_RATE);
         let n = seg.frame_samples();
         let voice = square_frame(n, rms_to_amp(0.15));
         let valley = square_frame(n, rms_to_amp(0.005));
 
-        // 250 frame di voce continua (0..250).
+        // 250 frames of continuous speech (0..250).
         assert!(push_n(&mut seg, &voice, 250).is_empty());
-        // 1 frame di valle netta all'indice 250.
+        // 1 frame of clear valley at index 250.
         assert!(push_n(&mut seg, &valley, 1).is_empty());
-        // Altri 48 frame di voce (indici 251..299): totale 299 frame, nessun taglio.
+        // Another 48 speech frames (indices 251..299): 299 frames total, no cut.
         assert!(push_n(&mut seg, &voice, 48).is_empty());
-        // Il 300esimo frame (indice 299) fa scattare il taglio smart esattamente sull'indice 250.
+        // The 300th frame (index 299) triggers the smart cut exactly at index 250.
         let emitted = seg.push_frame(&voice);
-        let segment = emitted.expect("deve emettere il segmento al raggiungimento di max_segment_ms");
+        let segment = emitted.expect("must emit the segment when max_segment_ms is reached");
 
-        assert_eq!(segment.len(), 251 * n, "deve tagliare esattamente alla valle (0..=250)");
-        // L'ultimo frame emesso deve essere la valle.
+        assert_eq!(segment.len(), 251 * n, "must cut exactly at the valley (0..=250)");
+        // The last emitted frame must be the valley.
         assert!(compute_rms(&segment[250 * n..]) < 0.01);
 
-        // Il residuo (49 frame di voce = 980 ms >= 400 ms) viene conservato e restituito da finish().
-        let remainder = seg.finish().expect("il residuo dopo il taglio smart deve essere emesso");
+        // The remainder (49 speech frames = 980 ms >= 400 ms) is kept and returned by finish().
+        let remainder = seg.finish().expect("the remainder after the smart cut must be emitted");
         assert_eq!(remainder.len(), 49 * n);
     }
 
@@ -597,18 +597,18 @@ mod tests {
         let voice = square_frame(n, rms_to_amp(0.1));
         let silence = const_frame(n, 0);
 
-        // Silenzio -> None.
+        // Silence -> None.
         assert!(push_n(&mut seg, &silence, 10).is_empty());
         assert!(seg.finish().is_none());
 
-        // Parlato troppo breve (10 frame < 20 frame) -> None.
+        // Speech too short (10 frames < 20 frames) -> None.
         assert!(push_n(&mut seg, &voice, 10).is_empty());
         assert!(seg.finish().is_none());
 
-        // Parlato valido (30 frame >= 20 frame) + coda silenzio lunga (30 frame > post_roll 13) -> tronco coda.
+        // Valid speech (30 frames >= 20 frames) + long silence tail (30 frames > post_roll 13) -> truncate tail.
         assert!(push_n(&mut seg, &voice, 30).is_empty());
         assert!(push_n(&mut seg, &silence, 30).is_empty());
-        let out = seg.finish().expect("deve emettere il segmento residuo");
+        let out = seg.finish().expect("must emit the residual segment");
         let post_roll_frames = ms_to_frames(250, 20);
         assert_eq!(out.len(), (30 + post_roll_frames) * n);
         assert_eq!(seg.debug_snapshot().state, VadState::Silence);

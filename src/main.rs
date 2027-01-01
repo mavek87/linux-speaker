@@ -1,9 +1,9 @@
-//! linux-speaker: orchestratore principale.
+//! linux-speaker: main orchestrator.
 //!
-//! Collega lock singola istanza, listener hotkey (`evdev`), tray icon (`ksni`),
-//! registrazione audio (`pw-record`), trascrizione (`TinyASR`/`tinylid` o
-//! fallback `parakeet-cli`), inserimento testo (`dotoolc`/`ydotool`) e
-//! shutdown pulito su `SIGINT`/`SIGTERM`.
+//! Wires single-instance lock, hotkey listener (`evdev`), tray icon (`ksni`),
+//! audio recording (`pw-record`), transcription (`TinyASR`/`tinylid` or
+//! `parakeet-cli` fallback), text insertion (`dotoolc`/`ydotool`) and
+//! clean shutdown on `SIGINT`/`SIGTERM`.
 
 mod audio;
 mod config;
@@ -47,11 +47,11 @@ extern "C" {
 }
 
 extern "C" fn handle_termination_signal(_sig: i32) {
-    // Operazione lock-free async-signal-safe: il thread watcher inoltra l'evento sul canale.
+    // Lock-free async-signal-safe operation: the watcher thread forwards the event on the channel.
     SIGNAL_QUIT_REQUESTED.store(true, Ordering::SeqCst);
 }
 
-/// Lock esclusivo su file per garantire una sola istanza attiva dell'applicazione.
+/// Exclusive file lock to ensure a single active application instance.
 struct InstanceLock {
     _file: File,
 }
@@ -64,32 +64,32 @@ impl InstanceLock {
             .write(true)
             .truncate(false)
             .open(path)
-            .map_err(|e| format!("impossibile aprire il file di lock {}: {e}", path.display()))?;
+            .map_err(|e| format!("failed to open lock file {}: {e}", path.display()))?;
 
         match file.try_lock() {
             Ok(()) => Ok(Self { _file: file }),
             Err(TryLockError::WouldBlock) => Err(format!(
-                "un'altra istanza di linux-speaker è già attiva (lock occupato: {})",
+                "another instance of linux-speaker is already running (lock busy: {})",
                 path.display()
             )),
             Err(TryLockError::Error(e)) => Err(format!(
-                "errore durante l'acquisizione del lock {}: {e}",
+                "error while acquiring lock {}: {e}",
                 path.display()
             )),
         }
     }
 }
 
-/// Registra gli handler POSIX per `SIGINT` e `SIGTERM` e avvia un thread watcher leggero
-/// che inoltra `AppEvent::QuitRequested` sul canale principale.
+/// Registers POSIX handlers for `SIGINT` and `SIGTERM` and starts a lightweight watcher thread
+/// that forwards `AppEvent::QuitRequested` on the main channel.
 fn spawn_signal_watcher(
     tx: mpsc::Sender<AppEvent>,
     stop_flag: Arc<AtomicBool>,
 ) -> Result<thread::JoinHandle<()>, String> {
     SIGNAL_QUIT_REQUESTED.store(false, Ordering::SeqCst);
 
-    // SAFETY: `handle_termination_signal` esegue solo uno store atomico lock-free,
-    // quindi rispetta i requisiti async-signal-safe di POSIX.
+    // SAFETY: `handle_termination_signal` only performs a lock-free atomic store,
+    // so it meets POSIX async-signal-safe requirements.
     unsafe {
         signal(SIGINT, handle_termination_signal);
         signal(SIGTERM, handle_termination_signal);
@@ -100,7 +100,7 @@ fn spawn_signal_watcher(
         .spawn(move || {
             while !stop_flag.load(Ordering::Relaxed) {
                 if SIGNAL_QUIT_REQUESTED.swap(false, Ordering::SeqCst) {
-                    eprintln!("[main] segnale di terminazione ricevuto, avvio shutdown");
+                    eprintln!("[main] termination signal received, starting shutdown");
                     stop_flag.store(true, Ordering::Relaxed);
                     let _ = tx.send(AppEvent::QuitRequested);
                     return;
@@ -108,15 +108,15 @@ fn spawn_signal_watcher(
                 thread::sleep(SIGNAL_POLL_INTERVAL);
             }
         })
-        .map_err(|e| format!("impossibile avviare il thread signal watcher: {e}"))
+        .map_err(|e| format!("failed to start signal watcher thread: {e}"))
 }
 
-/// Rimuove il file WAV temporaneo in modalità best-effort.
+/// Removes the temporary WAV file in best-effort mode.
 fn remove_temp_wav(path: &Path) {
     if let Err(err) = fs::remove_file(path) {
         if err.kind() != ErrorKind::NotFound {
             eprintln!(
-                "[main] rimozione WAV temporaneo {} fallita: {err}",
+                "[main] failed to remove temporary WAV {}: {err}",
                 path.display()
             );
         }
@@ -127,7 +127,7 @@ fn session_wav_prefix(pid: u32) -> String {
     format!("linux-speaker-seg-{pid}-")
 }
 
-/// Rimuove eventuali file WAV temporanei di segmento residui di questo processo.
+/// Removes any leftover temporary segment WAV files from this process.
 fn cleanup_session_wavs(pid: u32) {
     let prefix = session_wav_prefix(pid);
     let Ok(entries) = fs::read_dir(std::env::temp_dir()) else {
@@ -143,12 +143,12 @@ fn cleanup_session_wavs(pid: u32) {
     }
 }
 
-/// Costruisce il percorso del WAV temporaneo per un singolo segmento AutoFlush.
+/// Builds the temporary WAV path for a single AutoFlush segment.
 fn segment_wav_path(pid: u32, session_id: u64, seq: u64) -> PathBuf {
     std::env::temp_dir().join(format!("{}{session_id}-{seq}.wav", session_wav_prefix(pid)))
 }
 
-/// Scrive un segmento PCM16 su WAV temporaneo e lo accoda nella FIFO (non bloccante).
+/// Writes a PCM16 segment to a temporary WAV and enqueues it in the FIFO (non-blocking).
 fn enqueue_segment(
     samples: &[i16],
     sample_rate: u32,
@@ -159,7 +159,7 @@ fn enqueue_segment(
 ) {
     let wav_path = segment_wav_path(pid, session_id, seq);
     if let Err(err) = audio::write_wav_pcm16(&wav_path, samples, sample_rate) {
-        eprintln!("[vad] scrittura segmento #{seq} fallita: {err}");
+        eprintln!("[vad] failed to write segment #{seq}: {err}");
         return;
     }
 
@@ -167,12 +167,12 @@ fn enqueue_segment(
         Ok(()) => {
             let duration_ms = (samples.len() as u64 * 1000) / (sample_rate.max(1) as u64);
             eprintln!(
-                "[vad] segmento #{seq} accodato ({duration_ms} ms -> {})",
+                "[vad] segment #{seq} queued ({duration_ms} ms -> {})",
                 wav_path.display()
             );
         }
         Err(mpsc::TrySendError::Full(_)) => {
-            eprintln!("[vad] coda FIFO piena, segmento #{seq} scartato per non bloccare PipeWire");
+            eprintln!("[vad] FIFO queue full, segment #{seq} dropped to avoid blocking PipeWire");
             remove_temp_wav(&wav_path);
         }
         Err(mpsc::TrySendError::Disconnected(_)) => {
@@ -181,7 +181,7 @@ fn enqueue_segment(
     }
 }
 
-/// Loop del singolo worker STT FIFO: garantisce ordine rigoroso di trascrizione e rimozione WAV.
+/// Loop of the single FIFO STT worker: guarantees strict transcription order and WAV removal.
 fn run_fifo_stt_worker(
     transcriber: Arc<dyn Transcriber>,
     seg_rx: mpsc::Receiver<PathBuf>,
@@ -204,23 +204,23 @@ fn run_fifo_stt_worker(
                 let sanitized = transcribe::sanitize_segment_text(&raw);
                 match &sanitized {
                     Some(text) => eprintln!(
-                        "[stt-fifo] segmento trascritto in {elapsed_ms} ms ({} caratteri)",
+                        "[stt-fifo] segment transcribed in {elapsed_ms} ms ({} chars)",
                         text.chars().count()
                     ),
                     None => eprintln!(
-                        "[stt-fifo] segmento vuoto/punteggiatura isolata scartato ({elapsed_ms} ms)"
+                        "[stt-fifo] empty/isolated-punctuation segment discarded ({elapsed_ms} ms)"
                     ),
                 }
                 Ok(sanitized)
             }
             Err(err) => {
-                eprintln!("[stt-fifo] errore trascrizione dopo {elapsed_ms} ms: {err}");
+                eprintln!("[stt-fifo] transcription error after {elapsed_ms} ms: {err}");
                 Err(err)
             }
         };
 
         if let Err(err) = event_tx.send(AppEvent::SegmentTranscribed(mapped)) {
-            eprintln!("[stt-fifo] canale eventi chiuso, segmento scartato: {err}");
+            eprintln!("[stt-fifo] event channel closed, segment discarded: {err}");
             return;
         }
     }
@@ -230,26 +230,26 @@ fn run_fifo_stt_worker(
     }
 }
 
-/// Gestisce il testo trascritto di un singolo segmento AutoFlush.
+/// Handles the transcribed text of a single AutoFlush segment.
 fn handle_segment_transcribed(result: Result<Option<String>, String>, inserter: &dyn TextInserter) {
     match result {
         Ok(Some(text)) => {
             eprintln!(
-                "[main] inserimento segmento ({} caratteri)",
+                "[main] inserting segment ({} chars)",
                 text.chars().count()
             );
             if let Err(err) = inserter.insert(&text) {
-                eprintln!("[main] inserimento segmento fallito: {err}");
+                eprintln!("[main] segment insertion failed: {err}");
             }
         }
         Ok(None) => {}
         Err(err) => {
-            eprintln!("[main] trascrizione segmento fallita: {err}");
+            eprintln!("[main] segment transcription failed: {err}");
         }
     }
 }
 
-/// Sessione attiva in modalità `AutoFlush` (thread capture/VAD + singolo worker STT FIFO).
+/// Active session in `AutoFlush` mode (capture/VAD thread + single FIFO STT worker).
 struct AutoFlushSession {
     abort_flag: Arc<AtomicBool>,
     audio_stop: StreamingStopHandle,
@@ -267,7 +267,7 @@ impl AutoFlushSession {
         let mut recorder = StreamingAudioRecorder::start(cfg.sample_rate)?;
         let audio_stop = recorder
             .stop_handle()
-            .ok_or_else(|| "impossibile ottenere handle di arresto pw-record".to_string())?;
+            .ok_or_else(|| "failed to get pw-record stop handle".to_string())?;
 
         let (seg_tx, seg_rx) = mpsc::sync_channel::<PathBuf>(cfg.vad.max_queue_segments);
         let abort_flag = Arc::new(AtomicBool::new(false));
@@ -281,7 +281,7 @@ impl AutoFlushSession {
             })
             .map_err(|e| {
                 let _ = recorder.stop();
-                format!("impossibile avviare il worker STT FIFO: {e}")
+                format!("failed to start FIFO STT worker: {e}")
             })?;
 
         let vad_cfg = cfg.vad.clone();
@@ -331,7 +331,7 @@ impl AutoFlushSession {
                         }
                         Ok(false) => break,
                         Err(err) => {
-                            eprintln!("[vad] errore lettura stream audio: {err}");
+                            eprintln!("[vad] error reading audio stream: {err}");
                             break;
                         }
                     }
@@ -346,7 +346,7 @@ impl AutoFlushSession {
 
                 drop(seg_tx);
                 if let Err(err) = recorder.stop() {
-                    eprintln!("[vad] arresto recorder streaming fallito: {err}");
+                    eprintln!("[vad] failed to stop streaming recorder: {err}");
                 }
             }) {
             Ok(handle) => handle,
@@ -354,7 +354,7 @@ impl AutoFlushSession {
                 abort_flag.store(true, Ordering::SeqCst);
                 let _ = audio_stop.stop();
                 let _ = worker_handle.join();
-                return Err(format!("impossibile avviare il thread capture/VAD: {e}"));
+                return Err(format!("failed to start capture/VAD thread: {e}"));
             }
         };
 
@@ -366,14 +366,14 @@ impl AutoFlushSession {
         })
     }
 
-    /// Richiede chiusura ordinata: ferma `pw-record`, lascia svuotare la coda al worker STT.
+    /// Requests orderly close: stops `pw-record`, lets the STT worker drain the queue.
     fn request_stop(&self) {
         if let Err(err) = self.audio_stop.stop() {
-            eprintln!("[main] invio SIGINT a pw-record streaming fallito: {err}");
+            eprintln!("[main] failed to send SIGINT to streaming pw-record: {err}");
         }
     }
 
-    /// Interruzione immediata (shutdown/Ctrl+C): scarta la coda e attende i thread.
+    /// Immediate abort (shutdown/Ctrl+C): discards the queue and joins the threads.
     fn abort(&mut self) {
         self.abort_flag.store(true, Ordering::SeqCst);
         let _ = self.audio_stop.stop();
@@ -390,7 +390,7 @@ impl AutoFlushSession {
     }
 }
 
-/// Applica una transizione della `StateMachine`, aggiorna la tray icon e logga su stderr.
+/// Applies a `StateMachine` transition, updates the tray icon and logs to stderr.
 fn transition(
     sm: &mut StateMachine,
     tray: &Option<TrayHandle>,
@@ -400,21 +400,21 @@ fn transition(
     let next = sm.handle(event);
     sync_tray_state(tray, next);
     if reason.is_empty() {
-        eprintln!("[main] stato -> {next:?}");
+        eprintln!("[main] state -> {next:?}");
     } else {
-        eprintln!("[main] stato -> {next:?} ({reason})");
+        eprintln!("[main] state -> {next:?} ({reason})");
     }
     next
 }
 
-/// Aggiorna la tray icon se presente.
+/// Updates the tray icon if present.
 fn sync_tray_state(tray: &Option<TrayHandle>, state: AppState) {
     if let Some(handle) = tray {
         handle.update_state(state);
     }
 }
 
-/// Gestisce l'esito della trascrizione: inserisce il testo se non vuoto e rimuove il WAV.
+/// Handles the transcription result: inserts the text if non-empty and removes the WAV.
 fn handle_transcription_result(
     result: Result<String, String>,
     inserter: &dyn TextInserter,
@@ -424,23 +424,23 @@ fn handle_transcription_result(
         Ok(text) => {
             let trimmed = text.trim();
             if trimmed.is_empty() {
-                eprintln!("[main] trascrizione completata ma vuota, nessun testo inserito");
+                eprintln!("[main] transcription completed but empty, no text inserted");
             } else {
-                eprintln!("[main] inserimento testo ({} caratteri)", trimmed.chars().count());
+                eprintln!("[main] inserting text ({} chars)", trimmed.chars().count());
                 if let Err(err) = inserter.insert(trimmed) {
-                    eprintln!("[main] inserimento testo fallito: {err}");
+                    eprintln!("[main] text insertion failed: {err}");
                 }
             }
         }
         Err(err) => {
-            eprintln!("[main] trascrizione fallita: {err}");
+            eprintln!("[main] transcription failed: {err}");
         }
     }
 
     remove_temp_wav(wav_path);
 }
 
-/// Avvia un thread worker dedicato per la trascrizione del WAV.
+/// Starts a dedicated worker thread for transcribing the WAV.
 fn spawn_transcription_worker(
     transcriber: Arc<dyn Transcriber>,
     wav_path: PathBuf,
@@ -455,24 +455,24 @@ fn spawn_transcription_worker(
             let elapsed_ms = started.elapsed().as_millis();
             match &result {
                 Ok(text) => eprintln!(
-                    "[stt] trascrizione completata in {elapsed_ms} ms ({} caratteri)",
+                    "[stt] transcription completed in {elapsed_ms} ms ({} chars)",
                     text.trim().chars().count()
                 ),
-                Err(err) => eprintln!("[stt] errore trascrizione dopo {elapsed_ms} ms: {err}"),
+                Err(err) => eprintln!("[stt] transcription error after {elapsed_ms} ms: {err}"),
             }
             if let Err(err) = worker_tx.send(AppEvent::TranscriptionFinished(result)) {
-                eprintln!("[stt] canale eventi chiuso, risultato trascrizione scartato: {err}");
+                eprintln!("[stt] event channel closed, transcription result discarded: {err}");
             }
         });
 
     if let Err(err) = spawn_result {
-        let msg = format!("impossibile avviare il worker di trascrizione: {err}");
+        let msg = format!("failed to start transcription worker: {err}");
         eprintln!("[main] {msg}");
         let _ = tx.send(AppEvent::TranscriptionFinished(Err(msg)));
     }
 }
 
-/// Costruisce il backend di trascrizione selezionato da `Config`.
+/// Builds the transcription backend selected by `Config`.
 fn build_transcriber(cfg: &Config) -> Result<Arc<dyn Transcriber>, String> {
     match cfg.stt_backend {
         SttBackend::Parakeet => Ok(Arc::new(ParakeetCliTranscriber {
@@ -494,7 +494,7 @@ fn build_transcriber(cfg: &Config) -> Result<Arc<dyn Transcriber>, String> {
             #[cfg(not(feature = "tinyasr"))]
             {
                 Err(
-                    "backend stt_backend = \"tinyasr\" richiesto ma binario compilato senza feature 'tinyasr'; ricompila con `cargo build --release`"
+                    "backend stt_backend = \"tinyasr\" requested but binary was compiled without the 'tinyasr' feature; rebuild with `cargo build --release`"
                         .to_string(),
                 )
             }
@@ -502,7 +502,7 @@ fn build_transcriber(cfg: &Config) -> Result<Arc<dyn Transcriber>, String> {
     }
 }
 
-/// Costruisce il backend di inserimento testo (`dotool`, `ydotool` o auto-detection nel `PATH`).
+/// Builds the text insertion backend (`dotool`, `ydotool` or auto-detection in `PATH`).
 fn build_inserter(cfg: &Config) -> Result<(Box<dyn TextInserter>, &'static str), String> {
     let kind = match cfg.inserter_backend {
         InserterBackend::Dotool => "dotool",
@@ -513,7 +513,7 @@ fn build_inserter(cfg: &Config) -> Result<(Box<dyn TextInserter>, &'static str),
         )
         .ok_or_else(|| {
             format!(
-                "nessun tool di inserimento trovato nel PATH (cercati '{}' e '{}'); installa dotool oppure ydotool o imposta inserter_backend in config.toml",
+                "no insertion tool found in PATH (looked for '{}' and '{}'); install dotool or ydotool, or set inserter_backend in config.toml",
                 cfg.dotool_client_bin.display(),
                 cfg.ydotool_client_bin.display()
             )
@@ -527,7 +527,7 @@ fn build_inserter(cfg: &Config) -> Result<(Box<dyn TextInserter>, &'static str),
         "ydotool" => Box::new(YdotoolTypeInserter {
             ydotool_client_bin: cfg.ydotool_client_bin.clone(),
         }),
-        other => return Err(format!("inserter sconosciuto: {other}")),
+        other => return Err(format!("unknown inserter: {other}")),
     };
     Ok((inserter, kind))
 }
@@ -560,10 +560,10 @@ fn handle_toggle(ctx: &mut AppContext<'_>) {
                             ctx.sm,
                             ctx.tray_handle,
                             AppEvent::ToggleRequested,
-                            &format!("sessione AutoFlush #{id} avviata"),
+                            &format!("AutoFlush session #{id} started"),
                         );
                     }
-                    Err(err) => eprintln!("[main] avvio sessione AutoFlush fallito: {err}"),
+                    Err(err) => eprintln!("[main] failed to start AutoFlush session: {err}"),
                 }
             }
             DictationMode::Batch => match ctx.recorder.start() {
@@ -572,10 +572,10 @@ fn handle_toggle(ctx: &mut AppContext<'_>) {
                         ctx.sm,
                         ctx.tray_handle,
                         AppEvent::ToggleRequested,
-                        "registrazione batch avviata",
+                        "batch recording started",
                     );
                 }
-                Err(err) => eprintln!("[main] avvio registrazione fallito: {err}"),
+                Err(err) => eprintln!("[main] failed to start recording: {err}"),
             },
         },
         AppState::Recording => {
@@ -585,7 +585,7 @@ fn handle_toggle(ctx: &mut AppContext<'_>) {
                     ctx.sm,
                     ctx.tray_handle,
                     AppEvent::ToggleRequested,
-                    "chiusura capture AutoFlush, svuotamento coda FIFO",
+                    "closing AutoFlush capture, draining FIFO queue",
                 );
                 return;
             }
@@ -595,7 +595,7 @@ fn handle_toggle(ctx: &mut AppContext<'_>) {
                         ctx.sm,
                         ctx.tray_handle,
                         AppEvent::ToggleRequested,
-                        &format!("avvio trascrizione di {}", wav_path.display()),
+                        &format!("starting transcription of {}", wav_path.display()),
                     );
                     spawn_transcription_worker(
                         Arc::clone(ctx.transcriber),
@@ -604,20 +604,20 @@ fn handle_toggle(ctx: &mut AppContext<'_>) {
                     );
                 }
                 Err(err) => {
-                    eprintln!("[main] arresto registrazione/validazione WAV fallito: {err}");
+                    eprintln!("[main] failed to stop recording/validate WAV: {err}");
                     remove_temp_wav(&ctx.cfg.audio_tmp_path);
                     transition(
                         ctx.sm,
                         ctx.tray_handle,
                         AppEvent::SessionAborted,
-                        "ripristino dopo errore registrazione",
+                        "recovering after recording error",
                     );
                 }
             }
         }
         AppState::Transcribing => {
             let _ = ctx.sm.handle(AppEvent::ToggleRequested);
-            eprintln!("[main] toggle ignorato durante la trascrizione");
+            eprintln!("[main] toggle ignored while transcribing");
         }
     }
 }
@@ -628,7 +628,7 @@ fn handle_segment_event(ctx: &mut AppContext<'_>, result: Result<Option<String>,
         handle_segment_transcribed(result, ctx.inserter);
     } else {
         eprintln!(
-            "[main] SegmentTranscribed ignorato nello stato {:?}",
+            "[main] SegmentTranscribed ignored in state {:?}",
             ctx.sm.state
         );
     }
@@ -641,19 +641,19 @@ fn handle_transcription_finished(ctx: &mut AppContext<'_>, result: Result<String
             session.join_all();
         }
         if aborted {
-            eprintln!("[main] stream AutoFlush terminato inattesamente durante Recording");
+            eprintln!("[main] AutoFlush stream ended unexpectedly during Recording");
             transition(
                 ctx.sm,
                 ctx.tray_handle,
                 AppEvent::SessionAborted,
-                "ripristino dopo fine inattesa stream AutoFlush",
+                "recovering after unexpected end of AutoFlush stream",
             );
         } else {
             transition(
                 ctx.sm,
                 ctx.tray_handle,
                 AppEvent::TranscriptionFinished(Ok(String::new())),
-                "coda AutoFlush svuotata",
+                "AutoFlush queue drained",
             );
         }
         return;
@@ -661,7 +661,7 @@ fn handle_transcription_finished(ctx: &mut AppContext<'_>, result: Result<String
 
     if ctx.sm.state != AppState::Transcribing {
         eprintln!(
-            "[main] TranscriptionFinished ignorato nello stato {:?}",
+            "[main] TranscriptionFinished ignored in state {:?}",
             ctx.sm.state
         );
         return;
@@ -679,16 +679,16 @@ fn handle_language_selected(ctx: &mut AppContext<'_>, lang: String) {
     match ctx.transcriber.set_language(&lang) {
         Ok(()) => {
             *ctx.current_lang = lang.clone();
-            eprintln!("[main] lingua aggiornata a '{lang}'");
+            eprintln!("[main] language updated to '{lang}'");
             if let Err(err) = config::save_tinyasr_lang(ctx.config_path, &lang) {
-                eprintln!("[main] salvataggio tinyasr_lang fallito: {err}");
+                eprintln!("[main] failed to save tinyasr_lang: {err}");
             }
             if let Some(handle) = ctx.tray_handle {
                 handle.update_language(&lang);
             }
         }
         Err(err) => {
-            eprintln!("[main] cambio lingua '{lang}' fallito: {err}");
+            eprintln!("[main] language switch to '{lang}' failed: {err}");
             if let Some(handle) = ctx.tray_handle {
                 handle.update_language(ctx.current_lang);
             }
@@ -704,7 +704,7 @@ fn run() -> Result<(), String> {
     let transcriber = build_transcriber(&cfg)?;
     let (inserter, inserter_name) = build_inserter(&cfg)?;
     eprintln!(
-        "[main] linux-speaker avviato: backend={:?}, inserter={inserter_name}, mode={:?}, hotkey evdev={}, threads={}, silence_flush_ms={}",
+        "[main] linux-speaker started: backend={:?}, inserter={inserter_name}, mode={:?}, hotkey evdev={}, threads={}, silence_flush_ms={}",
         cfg.stt_backend, cfg.mode, cfg.hotkey_code, cfg.threads, cfg.vad.silence_flush_ms
     );
 
@@ -716,7 +716,7 @@ fn run() -> Result<(), String> {
         match hotkey::spawn_hotkey_listener(cfg.hotkey_code, tx.clone(), Arc::clone(&stop_flag)) {
             Ok(handle) => Some(handle),
             Err(err) => {
-                eprintln!("[main] avviso hotkey listener non attivo: {err}");
+                eprintln!("[main] warning: hotkey listener not active: {err}");
                 None
             }
         };
@@ -726,7 +726,7 @@ fn run() -> Result<(), String> {
     let tray_handle = match tray::spawn_tray(tx.clone(), current_lang.clone(), lang_menu_enabled) {
         Ok(handle) => Some(handle),
         Err(err) => {
-            eprintln!("[main] avviso tray icon non attiva: {err}");
+            eprintln!("[main] warning: tray icon not active: {err}");
             None
         }
     };
@@ -735,7 +735,7 @@ fn run() -> Result<(), String> {
         stop_flag.store(true, Ordering::Relaxed);
         let _ = signal_handle.join();
         return Err(
-            "impossibile avviare sia il listener hotkey sia la tray icon; uscita".to_string(),
+            "failed to start either the hotkey listener or the tray icon; exiting".to_string(),
         );
     }
 
@@ -773,7 +773,7 @@ fn run() -> Result<(), String> {
                 }
                 AppEvent::LanguageSelected(lang) => handle_language_selected(&mut ctx, lang),
                 AppEvent::QuitRequested => {
-                    eprintln!("[main] chiusura richiesta (stato corrente: {:?})", ctx.sm.state);
+                    eprintln!("[main] quit requested (current state: {:?})", ctx.sm.state);
                     let _ = ctx.sm.handle(AppEvent::QuitRequested);
                     break;
                 }
@@ -781,7 +781,7 @@ fn run() -> Result<(), String> {
         }
     }
 
-    // Shutdown pulito: ferma i thread, eventuale pw-record attivo, WAV residuo e tray icon.
+    // Clean shutdown: stops threads, any active pw-record, leftover WAV and tray icon.
     stop_flag.store(true, Ordering::Relaxed);
     if let Some(mut session) = active_session.take() {
         session.abort();
@@ -798,7 +798,7 @@ fn run() -> Result<(), String> {
     }
     let _ = signal_handle.join();
 
-    eprintln!("[main] linux-speaker terminato pulitamente");
+    eprintln!("[main] linux-speaker exited cleanly");
     Ok(())
 }
 
@@ -806,7 +806,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("[main] errore: {err}");
+            eprintln!("[main] error: {err}");
             ExitCode::FAILURE
         }
     }
@@ -851,15 +851,15 @@ mod tests {
         let path = unique_tmp_path("single.lock");
         let _ = fs::remove_file(&path);
 
-        let lock1 = InstanceLock::acquire(&path).expect("prima acquisizione deve riuscire");
+        let lock1 = InstanceLock::acquire(&path).expect("first acquisition should succeed");
         let err = InstanceLock::acquire(&path)
             .err()
-            .expect("seconda acquisizione deve fallire");
-        assert!(err.contains("già attiva"));
+            .expect("second acquisition should fail");
+        assert!(err.contains("already running"));
 
         drop(lock1);
 
-        let lock2 = InstanceLock::acquire(&path).expect("acquisizione dopo drop deve riuscire");
+        let lock2 = InstanceLock::acquire(&path).expect("acquisition after drop should succeed");
         drop(lock2);
         let _ = fs::remove_file(&path);
     }
@@ -867,7 +867,7 @@ mod tests {
     #[test]
     fn handle_transcription_result_inserisce_testo_trimmato_e_rimuove_wav() {
         let wav = unique_tmp_path("ok.wav");
-        fs::write(&wav, b"wav-dummy").expect("creazione wav test");
+        fs::write(&wav, b"wav-dummy").expect("create test wav");
         let inserter = FakeInserter::new();
 
         handle_transcription_result(Ok("  ciao mondo  \n".to_string()), &inserter, &wav);
@@ -880,7 +880,7 @@ mod tests {
     #[test]
     fn handle_transcription_result_vuoto_non_inserisce_ma_rimuove_wav() {
         let wav = unique_tmp_path("empty.wav");
-        fs::write(&wav, b"wav-dummy").expect("creazione wav test");
+        fs::write(&wav, b"wav-dummy").expect("create test wav");
         let inserter = FakeInserter::new();
 
         handle_transcription_result(Ok("   \n\t ".to_string()), &inserter, &wav);
@@ -893,10 +893,10 @@ mod tests {
     #[test]
     fn handle_transcription_result_errore_non_inserisce_ma_rimuove_wav() {
         let wav = unique_tmp_path("err.wav");
-        fs::write(&wav, b"wav-dummy").expect("creazione wav test");
+        fs::write(&wav, b"wav-dummy").expect("create test wav");
         let inserter = FakeInserter::new();
 
-        handle_transcription_result(Err("parakeet fallito".to_string()), &inserter, &wav);
+        handle_transcription_result(Err("parakeet failed".to_string()), &inserter, &wav);
 
         let items = inserter.inserted.lock().expect("lock fake inserter");
         assert!(items.is_empty());
@@ -931,7 +931,7 @@ mod tests {
         let wav2 = unique_tmp_path("fifo-2.wav");
         let wav3 = unique_tmp_path("fifo-3.wav");
         for w in [&wav1, &wav2, &wav3] {
-            fs::write(w, b"wav-dummy").expect("creazione wav test");
+            fs::write(w, b"wav-dummy").expect("create test wav");
         }
 
         let transcriber: Arc<dyn Transcriber> = Arc::new(FakeTranscriber::new(vec![
@@ -961,7 +961,7 @@ mod tests {
             }
         }
 
-        assert!(drained, "atteso evento TranscriptionFinished a fine coda");
+        assert!(drained, "expected TranscriptionFinished event at end of queue");
         let items = inserter.inserted.lock().expect("lock fake inserter");
         assert_eq!(items.as_slice(), &["Prima frase.", "Seconda frase!"]);
         assert!(!wav1.exists());
@@ -972,10 +972,10 @@ mod tests {
     #[test]
     fn fifo_stt_worker_abort_scarta_coda_e_rimuove_wav() {
         let wav = unique_tmp_path("fifo-abort.wav");
-        fs::write(&wav, b"wav-dummy").expect("creazione wav test");
+        fs::write(&wav, b"wav-dummy").expect("create test wav");
 
         let transcriber: Arc<dyn Transcriber> = Arc::new(FakeTranscriber::new(vec![
-            Ok("non dovrebbe essere trascritto".to_string()),
+            Ok("should not be transcribed".to_string()),
         ]));
 
         let (seg_tx, seg_rx) = mpsc::sync_channel::<PathBuf>(2);

@@ -1,37 +1,37 @@
-//! Macchina a stati pura dell'applicazione.
+//! Pure application state machine.
 //!
-//! Nessuna integrazione OS: solo regole di transizione testabili.
-//! Vedi `docs/adr/` e `src/main.rs`.
+//! No OS integration: only testable transition rules.
+//! See `docs/adr/` and `src/main.rs`.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppState {
-    /// Microfono spento, in attesa di toggle (hotkey o menu tray).
+    /// Microphone off, waiting for toggle (hotkey or tray menu).
     Idle,
-    /// `pw-record` attivo (batch o streaming `AutoFlush`).
+    /// `pw-record` active (batch or `AutoFlush` streaming).
     Recording,
-    /// Trascrizione in esecuzione (`TinyASR`/`tinylid` o `parakeet-cli`); toggle extra ignorati.
+    /// Transcription running (`TinyASR`/`tinylid` or `parakeet-cli`); extra toggles ignored.
     Transcribing,
 }
 
 #[derive(Debug, Clone)]
 pub enum AppEvent {
-    /// Pressione hotkey o voce di menu tray.
+    /// Hotkey press or tray menu item.
     ToggleRequested,
-    /// Esito della trascrizione di un singolo segmento in modalità AutoFlush.
+    /// Transcription result of a single segment in AutoFlush mode.
     SegmentTranscribed(Result<Option<String>, String>),
-    /// Esito della trascrizione in background (testo o messaggio d'errore), o fine coda AutoFlush.
+    /// Background transcription result (text or error message), or end of AutoFlush queue.
     TranscriptionFinished(Result<String, String>),
-    /// Errore o fine inattesa della registrazione: riporta direttamente `Recording -> Idle`.
+    /// Recording error or unexpected end: goes directly `Recording -> Idle`.
     SessionAborted,
-    /// Selezione lingua a caldo dal menu tray (`"auto"`, `"it"`, `"en"`, `"es"`, `"pt"`).
+    /// Live language selection from the tray menu (`"auto"`, `"it"`, `"en"`, `"es"`, `"pt"`).
     LanguageSelected(String),
-    /// Richiesta di chiusura (menu tray, SIGINT/SIGTERM).
+    /// Quit request (tray menu, SIGINT/SIGTERM).
     QuitRequested,
 }
 
-/// Controller di transizione: applica le regole della macchina a stati.
-/// Gli effetti collaterali (`pw-record`, STT, inserimento testo)
-/// restano fuori e vengono gestiti dall'orchestratore nel main.
+/// Transition controller: applies the state machine rules.
+/// Side effects (`pw-record`, STT, text insertion)
+/// stay outside and are handled by the orchestrator in main.
 #[derive(Debug, Clone)]
 pub struct StateMachine {
     pub state: AppState,
@@ -48,35 +48,35 @@ impl StateMachine {
         Self::default()
     }
 
-    /// Applica un evento e restituisce il nuovo stato.
-    /// Gli eventi non definiti per lo stato corrente vengono ignorati.
+    /// Applies an event and returns the new state.
+    /// Events not defined for the current state are ignored.
     pub fn handle(&mut self, event: AppEvent) -> AppState {
         match (self.state, event) {
-            // Idle + toggle -> avvia registrazione.
+            // Idle + toggle -> start recording.
             (AppState::Idle, AppEvent::ToggleRequested) => {
                 self.state = AppState::Recording;
             }
-            // Recording + toggle -> ferma pw-record e avvia trascrizione.
+            // Recording + toggle -> stop pw-record and start transcription.
             (AppState::Recording, AppEvent::ToggleRequested) => {
                 self.state = AppState::Transcribing;
             }
-            // Transcribing + toggle -> ignorato (evita doppi click/race).
+            // Transcribing + toggle -> ignored (avoids double clicks/races).
             (AppState::Transcribing, AppEvent::ToggleRequested) => {}
-            // Segmento AutoFlush trascritto durante Recording o Transcribing: lo stato resta invariato.
+            // AutoFlush segment transcribed during Recording or Transcribing: state unchanged.
             (AppState::Recording | AppState::Transcribing, AppEvent::SegmentTranscribed(_)) => {}
-            // Fine trascrizione (Ok o Err) -> sempre Idle.
+            // End of transcription (Ok or Err) -> always Idle.
             (AppState::Transcribing, AppEvent::TranscriptionFinished(_)) => {
                 self.state = AppState::Idle;
             }
-            // Errore/abort durante la registrazione -> rientra direttamente in Idle.
+            // Error/abort during recording -> goes directly back to Idle.
             (AppState::Recording, AppEvent::SessionAborted) => {
                 self.state = AppState::Idle;
             }
-            // Quit da qualsiasi stato -> Idle (l'orchestratore poi esce).
+            // Quit from any state -> Idle (the orchestrator then exits).
             (_, AppEvent::QuitRequested) => {
                 self.state = AppState::Idle;
             }
-            // TranscriptionFinished fuori da Transcribing: ignorato.
+            // TranscriptionFinished outside Transcribing: ignored.
             _ => {}
         }
         self.state
@@ -110,7 +110,7 @@ mod tests {
         sm.handle(AppEvent::ToggleRequested);
         sm.handle(AppEvent::ToggleRequested);
         assert_eq!(sm.state, AppState::Transcribing);
-        // Un secondo toggle non deve cambiare stato.
+        // A second toggle must not change state.
         assert_eq!(sm.handle(AppEvent::ToggleRequested), AppState::Transcribing);
     }
 
@@ -138,14 +138,14 @@ mod tests {
 
     #[test]
     fn quit_da_ogni_stato_torna_idle() {
-        // Da Idle.
+        // From Idle.
         let mut sm = StateMachine::new();
         assert_eq!(sm.handle(AppEvent::QuitRequested), AppState::Idle);
-        // Da Recording.
+        // From Recording.
         sm.handle(AppEvent::ToggleRequested);
         assert_eq!(sm.state, AppState::Recording);
         assert_eq!(sm.handle(AppEvent::QuitRequested), AppState::Idle);
-        // Da Transcribing.
+        // From Transcribing.
         sm.handle(AppEvent::ToggleRequested);
         sm.handle(AppEvent::ToggleRequested);
         assert_eq!(sm.state, AppState::Transcribing);
@@ -164,13 +164,13 @@ mod tests {
     #[test]
     fn segment_transcribed_mantiene_stato_in_recording_e_transcribing() {
         let mut sm = StateMachine::new();
-        // In Idle viene ignorato.
+        // Ignored in Idle.
         assert_eq!(
             sm.handle(AppEvent::SegmentTranscribed(Ok(Some("ciao".into())))),
             AppState::Idle
         );
 
-        // In Recording mantiene Recording.
+        // Keeps Recording while in Recording.
         assert_eq!(sm.handle(AppEvent::ToggleRequested), AppState::Recording);
         assert_eq!(
             sm.handle(AppEvent::SegmentTranscribed(Ok(Some("prima frase".into())))),
@@ -185,7 +185,7 @@ mod tests {
             AppState::Recording
         );
 
-        // In Transcribing (svuotamento coda) mantiene Transcribing finché arriva TranscriptionFinished.
+        // In Transcribing (queue draining) keeps Transcribing until TranscriptionFinished arrives.
         assert_eq!(sm.handle(AppEvent::ToggleRequested), AppState::Transcribing);
         assert_eq!(
             sm.handle(AppEvent::SegmentTranscribed(Ok(Some("ultima frase".into())))),
