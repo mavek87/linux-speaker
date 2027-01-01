@@ -1,7 +1,7 @@
-//! Registrazione audio tramite `pw-record` (Task 02).
+//! Audio recording via `pw-record` (Task 02).
 //!
-//! Wrapper sottile attorno a un singolo processo `pw-record`: la logica pura
-//! (costruzione argomenti, validazione WAV) è separata dal glue OS.
+//! Thin wrapper around a single `pw-record` process: pure logic
+//! (argument building, WAV validation) is separate from OS glue.
 
 use std::fs;
 use std::io::{ErrorKind, Read};
@@ -14,7 +14,7 @@ const PW_RECORD_BIN: &str = "pw-record";
 const WAV_HEADER_LEN: usize = 44;
 const WAV_HEADER_MIN_LEN: u64 = WAV_HEADER_LEN as u64;
 
-/// Argomenti comuni di `pw-record` (mono, 16 bit signed LE) per batch e streaming.
+/// Common `pw-record` arguments (mono, 16-bit signed LE) for batch and streaming.
 fn common_pw_record_args(sample_rate: u32) -> Vec<String> {
     vec![
         format!("--rate={sample_rate}"),
@@ -23,20 +23,20 @@ fn common_pw_record_args(sample_rate: u32) -> Vec<String> {
     ]
 }
 
-/// Costruisce gli argomenti CLI di `pw-record` (senza il nome del binario).
+/// Builds the `pw-record` CLI arguments (without the binary name).
 pub fn build_pw_record_args(output_path: &Path, sample_rate: u32) -> Vec<String> {
     let mut args = common_pw_record_args(sample_rate);
     args.push(output_path.to_string_lossy().into_owned());
     args
 }
 
-/// Verifica che il WAV esista e contenga più del solo header (44 byte).
+/// Checks that the WAV exists and contains more than just the header (44 bytes).
 fn validate_wav(path: &Path) -> Result<(), String> {
     let meta = fs::metadata(path)
-        .map_err(|err| format!("file WAV assente {}: {err}", path.display()))?;
+        .map_err(|err| format!("WAV file missing {}: {err}", path.display()))?;
     if meta.len() <= WAV_HEADER_MIN_LEN {
         return Err(format!(
-            "file WAV troppo piccolo ({} byte, minimo > {WAV_HEADER_MIN_LEN}): {}",
+            "WAV file too small ({} bytes, minimum > {WAV_HEADER_MIN_LEN}): {}",
             meta.len(),
             path.display()
         ));
@@ -44,7 +44,7 @@ fn validate_wav(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Invia `SIGINT` al processo `pid` tramite il comando di sistema `kill`.
+/// Sends `SIGINT` to process `pid` via the system `kill` command.
 fn send_sigint(pid: u32) -> Result<(), String> {
     let output = Command::new("kill")
         .arg("-s")
@@ -54,21 +54,21 @@ fn send_sigint(pid: u32) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .output()
-        .map_err(|err| format!("impossibile eseguire kill per pid {pid}: {err}"))?;
+        .map_err(|err| format!("failed to run kill for pid {pid}: {err}"))?;
     if output.status.success() {
         Ok(())
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr);
         Err(format!(
-            "kill -s INT {pid} fallito ({}): {}",
+            "kill -s INT {pid} failed ({}): {}",
             output.status,
             stderr.trim()
         ))
     }
 }
 
-/// Ferma un processo `pw-record` già avviato: se è già terminato ritorna subito,
-/// altrimenti invia `SIGINT` (loggando su stderr se il segnale fallisce) e attende la fine.
+/// Stops an already started `pw-record` process: if it has already exited returns immediately,
+/// otherwise sends `SIGINT` (logging to stderr if the signal fails) and waits for it to end.
 fn stop_pw_record_child(mut child: Child) -> Result<(), String> {
     if matches!(child.try_wait(), Ok(Some(_))) {
         return Ok(());
@@ -79,10 +79,10 @@ fn stop_pw_record_child(mut child: Child) -> Result<(), String> {
     child
         .wait()
         .map(|_| ())
-        .map_err(|err| format!("wait su {PW_RECORD_BIN} fallito: {err}"))
+        .map_err(|err| format!("wait on {PW_RECORD_BIN} failed: {err}"))
 }
 
-/// Registratore audio basato su un singolo processo `pw-record`.
+/// Audio recorder based on a single `pw-record` process.
 pub struct AudioRecorder {
     output_path: PathBuf,
     sample_rate: u32,
@@ -98,16 +98,16 @@ impl AudioRecorder {
         }
     }
 
-    /// Avvia `pw-record`; fallisce se una registrazione è già attiva.
+    /// Starts `pw-record`; fails if a recording is already active.
     pub fn start(&mut self) -> Result<(), String> {
         if self.child.is_some() {
-            return Err("registrazione già in corso".to_string());
+            return Err("recording already in progress".to_string());
         }
 
         if let Err(err) = fs::remove_file(&self.output_path) {
             if err.kind() != ErrorKind::NotFound {
                 eprintln!(
-                    "audio: rimozione WAV residuo {} fallita: {err}",
+                    "audio: failed to remove leftover WAV {}: {err}",
                     self.output_path.display()
                 );
             }
@@ -120,18 +120,18 @@ impl AudioRecorder {
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
             .spawn()
-            .map_err(|err| format!("avvio {PW_RECORD_BIN} fallito: {err}"))?;
+            .map_err(|err| format!("failed to start {PW_RECORD_BIN}: {err}"))?;
 
         self.child = Some(child);
         Ok(())
     }
 
-    /// Ferma `pw-record` con `SIGINT` e valida il WAV prodotto.
+    /// Stops `pw-record` with `SIGINT` and validates the produced WAV.
     pub fn stop(&mut self) -> Result<PathBuf, String> {
         let child = self
             .child
             .take()
-            .ok_or_else(|| "nessuna registrazione in corso".to_string())?;
+            .ok_or_else(|| "no recording in progress".to_string())?;
         stop_pw_record_child(child)?;
 
         validate_wav(&self.output_path)?;
@@ -143,13 +143,13 @@ impl Drop for AudioRecorder {
     fn drop(&mut self) {
         if let Some(child) = self.child.take() {
             if let Err(err) = stop_pw_record_child(child) {
-                eprintln!("audio: stop in Drop fallito: {err}");
+                eprintln!("audio: stop in Drop failed: {err}");
             }
         }
     }
 }
 
-/// Costruisce gli argomenti CLI di `pw-record` in modalità streaming su stdout.
+/// Builds the `pw-record` CLI arguments in streaming mode to stdout.
 pub fn build_pw_record_raw_args(sample_rate: u32) -> Vec<String> {
     let mut args = vec!["--raw".to_string()];
     args.extend(common_pw_record_args(sample_rate));
@@ -157,7 +157,7 @@ pub fn build_pw_record_raw_args(sample_rate: u32) -> Vec<String> {
     args
 }
 
-/// Encode PCM16 mono in un file WAV RIFF/WAVE con header standard da 44 byte.
+/// Encode mono PCM16 into a RIFF/WAVE WAV file with a standard 44-byte header.
 pub fn encode_wav_pcm16(samples: &[i16], sample_rate: u32) -> Vec<u8> {
     let data_len = samples.len() * 2;
     let riff_size = (WAV_HEADER_LEN - 8 + data_len) as u32;
@@ -183,18 +183,18 @@ pub fn encode_wav_pcm16(samples: &[i16], sample_rate: u32) -> Vec<u8> {
     out
 }
 
-/// Scrive un WAV PCM16 su disco; fallisce se `samples` è vuoto.
+/// Writes a PCM16 WAV to disk; fails if `samples` is empty.
 pub fn write_wav_pcm16(path: &Path, samples: &[i16], sample_rate: u32) -> Result<(), String> {
     if samples.is_empty() {
-        return Err("nessun campione audio da scrivere nel WAV".to_string());
+        return Err("no audio samples to write to the WAV".to_string());
     }
     let bytes = encode_wav_pcm16(samples, sample_rate);
     fs::write(path, bytes)
-        .map_err(|err| format!("scrittura WAV {} fallita: {err}", path.display()))
+        .map_err(|err| format!("failed to write WAV {}: {err}", path.display()))
 }
 
-/// Handle leggero e thread-safe per interrompere un `StreamingAudioRecorder`
-/// da un altro thread (es. pressione hotkey mentre il thread capture è in `read_frame`).
+/// Lightweight thread-safe handle to stop a `StreamingAudioRecorder`
+/// from another thread (e.g. hotkey press while the capture thread is in `read_frame`).
 #[derive(Debug, Clone)]
 pub struct StreamingStopHandle {
     pid: u32,
@@ -202,10 +202,10 @@ pub struct StreamingStopHandle {
 }
 
 impl StreamingStopHandle {
-    /// Invia `SIGINT` al processo `pw-record` sottostante.
+    /// Sends `SIGINT` to the underlying `pw-record` process.
     ///
-    /// Il flag condiviso garantisce che il segnale parta una sola volta:
-    /// se lo stream è già stato fermato non si rischia un `SIGINT` su un PID riutilizzato.
+    /// The shared flag guarantees that the signal is sent only once:
+    /// if the stream has already been stopped, there is no risk of a `SIGINT` on a reused PID.
     pub fn stop(&self) -> Result<(), String> {
         if self.stopped.swap(true, Ordering::SeqCst) {
             return Ok(());
@@ -214,17 +214,17 @@ impl StreamingStopHandle {
     }
 }
 
-/// Registratore audio streaming basato su `pw-record --raw ... -` (stdout PCM16 LE).
+/// Streaming audio recorder based on `pw-record --raw ... -` (PCM16 LE stdout).
 pub struct StreamingAudioRecorder {
     child: Option<Child>,
     stdout: Option<ChildStdout>,
     stopped: Arc<AtomicBool>,
-    /// Buffer di lettura riusato tra i frame per evitare allocazioni a ogni `read_frame`.
+    /// Read buffer reused across frames to avoid allocations on every `read_frame`.
     read_buf: Vec<u8>,
 }
 
 impl StreamingAudioRecorder {
-    /// Avvia `pw-record` in modalità raw con output PCM su stdout.
+    /// Starts `pw-record` in raw mode with PCM output to stdout.
     pub fn start(sample_rate: u32) -> Result<Self, String> {
         let args = build_pw_record_raw_args(sample_rate);
         let mut child = Command::new(PW_RECORD_BIN)
@@ -233,11 +233,11 @@ impl StreamingAudioRecorder {
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
-            .map_err(|err| format!("avvio {PW_RECORD_BIN} fallito: {err}"))?;
+            .map_err(|err| format!("failed to start {PW_RECORD_BIN}: {err}"))?;
         let stdout = child
             .stdout
             .take()
-            .ok_or_else(|| format!("stdout di {PW_RECORD_BIN} non disponibile"))?;
+            .ok_or_else(|| format!("stdout of {PW_RECORD_BIN} not available"))?;
         Ok(Self {
             child: Some(child),
             stdout: Some(stdout),
@@ -246,7 +246,7 @@ impl StreamingAudioRecorder {
         })
     }
 
-    /// Restituisce un handle thread-safe per fermare il processo `pw-record` attivo.
+    /// Returns a thread-safe handle to stop the active `pw-record` process.
     pub fn stop_handle(&self) -> Option<StreamingStopHandle> {
         self.child.as_ref().map(|child| StreamingStopHandle {
             pid: child.id(),
@@ -254,12 +254,12 @@ impl StreamingAudioRecorder {
         })
     }
 
-    /// Legge un frame PCM completo; `Ok(false)` su EOF pulito.
+    /// Reads a complete PCM frame; `Ok(false)` on clean EOF.
     pub fn read_frame(&mut self, out: &mut [i16]) -> Result<bool, String> {
         let stdout = self
             .stdout
             .as_mut()
-            .ok_or_else(|| format!("stream stdout di {PW_RECORD_BIN} non aperto"))?;
+            .ok_or_else(|| format!("stdout stream of {PW_RECORD_BIN} not open"))?;
         self.read_buf.resize(out.len() * 2, 0);
         match stdout.read_exact(&mut self.read_buf) {
             Ok(()) => {
@@ -269,14 +269,14 @@ impl StreamingAudioRecorder {
                 Ok(true)
             }
             Err(err) if err.kind() == ErrorKind::UnexpectedEof => Ok(false),
-            Err(err) => Err(format!("lettura da {PW_RECORD_BIN} fallita: {err}")),
+            Err(err) => Err(format!("read from {PW_RECORD_BIN} failed: {err}")),
         }
     }
 
-    /// Ferma `pw-record` con `SIGINT` (se ancora attivo) e attende la sua terminazione.
+    /// Stops `pw-record` with `SIGINT` (if still active) and waits for it to terminate.
     pub fn stop(&mut self) -> Result<(), String> {
-        // Marca lo stream come fermato prima di attendere: evita che un handle ancora
-        // vivo mandi `SIGINT` a un eventuale PID riutilizzato dopo la morte del processo.
+        // Mark the stream as stopped before waiting: prevents a still-live handle
+        // from sending `SIGINT` to a potentially reused PID after the process dies.
         self.stopped.store(true, Ordering::SeqCst);
         if let Some(child) = self.child.take() {
             self.stdout = None;
@@ -289,7 +289,7 @@ impl StreamingAudioRecorder {
 impl Drop for StreamingAudioRecorder {
     fn drop(&mut self) {
         if let Err(err) = self.stop() {
-            eprintln!("audio: stop streaming in Drop fallito: {err}");
+            eprintln!("audio: streaming stop in Drop failed: {err}");
         }
     }
 }
@@ -309,7 +309,7 @@ mod tests {
         let _ = fs::remove_file(&path);
         let data = vec![0u8; len];
         if let Err(err) = fs::write(&path, data) {
-            eprintln!("impossibile creare file di test {}: {err}", path.display());
+            eprintln!("failed to create test file {}: {err}", path.display());
         }
         path
     }

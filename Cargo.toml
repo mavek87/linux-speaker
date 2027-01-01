@@ -2,7 +2,7 @@
 name = "linux-speaker"
 version = "0.1.0"
 edition = "2021"
-description = "Dettatura vocale locale multilingua (IT/EN/ES/PT) per Linux (Wayland/X11 + PipeWire, 0 MB VRAM)"
+description = "Local multilingual voice dictation (IT/EN/ES/PT) for Linux (Wayland/X11 + PipeWire, 0 MB VRAM)"
 
 [features]
 default = ["tinyasr"]

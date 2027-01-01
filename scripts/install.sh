@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# install.sh - Installa/disinstalla linux-speaker in ~/.local (standard XDG).
+# install.sh - Install/uninstall linux-speaker into ~/.local (XDG standard).
 set -euo pipefail
 
-# Risolve la directory del repository dal path di questo script.
+# Resolve the repository directory from this script's path.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 
-# Percorsi XDG con fallback a ~/.local/share.
+# XDG paths with fallback to ~/.local/share.
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
 
@@ -18,15 +18,15 @@ DESKTOP_DST="$DATA_HOME/applications/linux-speaker.desktop"
 
 usage() {
     cat <<'EOF'
-install.sh - Installa linux-speaker (launcher desktop incluso)
+install.sh - Install linux-speaker (desktop launcher included)
 
-Uso: scripts/install.sh [--build|--uninstall|--help]
+Usage: scripts/install.sh [--build|--uninstall|--help]
 
-  (default)   Installa binario, icona e launcher desktop in ~/.local.
-              Esegue cargo build --release se il binario non esiste.
-  --build     Forza una ricompilazione release prima dell'installazione.
-  --uninstall Rimuove i file installati in ~/.local (non tocca la config).
-  --help      Mostra questa guida.
+  (default)   Install binary, icon and desktop launcher into ~/.local.
+              Runs cargo build --release if the binary does not exist.
+  --build     Force a release rebuild before installation.
+  --uninstall Remove installed files from ~/.local (does not touch config).
+  --help      Show this help.
 EOF
 }
 
@@ -38,7 +38,7 @@ while [ $# -gt 0 ]; do
         --build) FORCE_BUILD=1 ;;
         --uninstall) UNINSTALL=1 ;;
         --help|-h) usage; exit 0 ;;
-        *) echo "Errore: opzione sconosciuta: $1" >&2; usage >&2; exit 1 ;;
+        *) echo "Error: unknown option: $1" >&2; usage >&2; exit 1 ;;
     esac
     shift
 done
@@ -51,23 +51,23 @@ refresh_caches() {
 if [ "$UNINSTALL" -eq 1 ]; then
     rm -f "$BIN_DST" "$ICON_DST" "$DESKTOP_DST"
     refresh_caches
-    echo "Linux Speaker disinstallato da $HOME/.local (config in ~/.config/linux-speaker non toccata)."
+    echo "Linux Speaker uninstalled from $HOME/.local (config in ~/.config/linux-speaker left untouched)."
     exit 0
 fi
 
-# Build: usa il binario esistente oppure compila (forzato da --build).
+# Build: use the existing binary or compile (forced by --build).
 if [ "$FORCE_BUILD" -eq 1 ] || [ ! -x "$BIN_SRC" ]; then
-    echo "Compilazione release in corso..."
+    echo "Building release..."
     (cd "$REPO_DIR" && cargo build --release)
 fi
 
 if [ ! -x "$BIN_SRC" ]; then
-    echo "Errore: binario non trovato in $BIN_SRC" >&2
+    echo "Error: binary not found at $BIN_SRC" >&2
     exit 1
 fi
 
 if [ ! -f "$ICON_SRC" ]; then
-    echo "Errore: icona non trovata in $ICON_SRC" >&2
+    echo "Error: icon not found at $ICON_SRC" >&2
     exit 1
 fi
 
@@ -79,7 +79,7 @@ cat > "$DESKTOP_DST" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Linux Speaker
-Comment=Dettatura vocale locale IT/EN/ES/PT (0 MB VRAM)
+Comment=Local voice dictation IT/EN/ES/PT (0 MB VRAM)
 Exec=$BIN_DST
 Icon=linux-speaker
 Terminal=false
@@ -89,4 +89,4 @@ EOF
 
 refresh_caches
 
-echo "Installazione completata in $BIN_DST (launcher: $DESKTOP_DST)."
+echo "Installation complete at $BIN_DST (launcher: $DESKTOP_DST)."
