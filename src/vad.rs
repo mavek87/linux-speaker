@@ -128,6 +128,9 @@ impl VadSegmenter {
     /// Alimenta un frame PCM.
     /// Ritorna `Some(Vec<i16>)` quando un segmento e pronto per la trascrizione.
     pub fn push_frame(&mut self, frame: &[i16]) -> Option<Vec<i16>> {
+        if frame.is_empty() {
+            return None;
+        }
         let rms = compute_rms(frame);
         self.last_rms = rms;
 

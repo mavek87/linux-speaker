@@ -2,7 +2,7 @@
 name = "linux-speaker"
 version = "0.1.0"
 edition = "2021"
-description = "Dettatura vocale locale IT+EN per Ubuntu (Wayland + PipeWire) via parakeet-cli su CPU"
+description = "Dettatura vocale locale multilingua (IT/EN/ES/PT) per Linux (Wayland/X11 + PipeWire, 0 MB VRAM)"
 
 [features]
 default = ["tinyasr"]
@@ -12,4 +12,3 @@ tinyasr = ["dep:tinyasr"]
 evdev = "0.13.2"
 ksni = { version = "0.4.0", features = ["blocking"] }
 tinyasr = { git = "https://github.com/dkaraush/tinyasr.git", rev = "c2e03f26442ab2e4b9e14c3919a85eede2f86d84", optional = true }
-# Nessun dep MVP: log su stderr con eprintln!, crates evdev/ksni nei task 05/06.

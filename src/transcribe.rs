@@ -1,8 +1,8 @@
-//! Trascrizione audio: trait `Transcriber` + implementazione MVP `ParakeetCliTranscriber`.
+//! Trascrizione audio: trait `Transcriber` + fallback `ParakeetCliTranscriber`.
 //!
 //! Comando esatto: `parakeet-cli -m <model> -ng -t <threads> -np -f <wav>`
 //! (`-ng` = no GPU, 0 MB VRAM; `-np` = no printf progress).
-//! Vedi MVP_SPEC.md sezione 6.
+//! Il backend di default e `TinyASR` (`src/tinyasr_backend.rs`); vedi `docs/adr/0002-stt-backend-tinyasr-default.md`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

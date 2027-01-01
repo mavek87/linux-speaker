@@ -79,7 +79,7 @@ cat > "$DESKTOP_DST" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Linux Speaker
-Comment=Dettatura vocale locale IT+EN (0 MB VRAM)
+Comment=Dettatura vocale locale IT/EN/ES/PT (0 MB VRAM)
 Exec=$BIN_DST
 Icon=linux-speaker
 Terminal=false

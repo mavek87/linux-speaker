@@ -279,6 +279,6 @@ I file toccati sono disgiunti nei task 11, 13 e 14, permettendo esecuzione in pa
 | **13** | Streaming PCM `pw-record --raw` + encoder WAV 44 byte | `src/audio.rs` | - | **DeepSeek V4.1 Flash** | `cargo check && cargo test audio::tests` |
 | **14** | Sanitizzazione testo segmenti (`sanitize_segment_text`) | `src/transcribe.rs` | - | **Qwen4 locale** | `cargo check && cargo test transcribe::tests` |
 | **15** | Integrazione pipeline `AutoFlush` (coda FIFO, worker STT, tray, shutdown) | `src/state.rs`, `src/main.rs` | 11, 12, 13, 14 | **Gemini Neon** | `cargo check && cargo test` |
-| **16** | Smoke test reale su `mavek-pc` + tuning `config.toml` + doc | `DECISIONS.md`, `ROADMAP.md` | 15 | **DeepSeek V4.1 Flash** *(con test utente)* | Prova reale dettatura continua + `0 MB VRAM` |
+| **16** | Smoke test reale su `mavek-pc` + tuning `config.toml` + doc | `docs/adr/` | 15 | **DeepSeek V4.1 Flash** *(con test utente)* | Prova reale dettatura continua + `0 MB VRAM` |
 
 > **Nota per Task 12 in parallelo:** per compilare `src/vad.rs` senza toccare `src/main.rs` prima del Task 15, l'orchestrator può aggiungere una singola riga `mod vad;` in `src/main.rs` all'apertura del Task 12 oppure affidare la dichiarazione del modulo al Task 12 segnalandolo esplicitamente nella scheda del task.

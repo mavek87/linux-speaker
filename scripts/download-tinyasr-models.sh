@@ -99,7 +99,6 @@ Modelli TinyASR pronti in:
   - $MODELS_DIR/silero_vad.onnx
   - $MODELS_DIR/tinylid.bin
 
-Per attivare TinyASR con rilevamento lingua automatico, aggiungi queste righe a ~/.config/linux-speaker/config.toml:
-  stt_backend = "tinyasr"
-  tinyasr_lang = "auto"
+TinyASR con rilevamento lingua automatico e gia il default (`stt_backend = "tinyasr"`,
+`tinyasr_lang = "auto"`). Per personalizzarli modifica ~/.config/linux-speaker/config.toml.
 EOF

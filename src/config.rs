@@ -121,6 +121,7 @@ impl Default for VadConfig {
 
 impl Default for Config {
     fn default() -> Self {
+        let models_dir = default_models_dir();
         Self {
             hotkey_code: 70,
             parakeet_bin: PathBuf::from("/opt/WhisperCpp/whisper.cpp/build/bin/parakeet-cli"),
@@ -135,13 +136,16 @@ impl Default for Config {
             ydotool_client_bin: PathBuf::from("ydotool"),
             mode: DictationMode::AutoFlush,
             stt_backend: SttBackend::default(),
-            tinyasr_model_path: default_models_dir()
+            tinyasr_model_path: models_dir
+                .as_deref()
                 .map(|d| d.join("en-es-it-pt.tzf"))
                 .unwrap_or_else(|| PathBuf::from("/tmp/tinyasr-en-es-it-pt.tzf")),
-            tinyasr_vad_path: default_models_dir()
+            tinyasr_vad_path: models_dir
+                .as_deref()
                 .map(|d| d.join("silero_vad.onnx"))
                 .unwrap_or_else(|| PathBuf::from("/tmp/silero_vad.onnx")),
-            tinyasr_lid_path: default_models_dir()
+            tinyasr_lid_path: models_dir
+                .as_deref()
                 .map(|d| d.join("tinylid.bin"))
                 .unwrap_or_else(|| PathBuf::from("/tmp/tinylid.bin")),
             tinyasr_lang: String::from("auto"),
@@ -250,7 +254,13 @@ pub fn set_config_key_in_toml(content: &str, key: &str, value: &str) -> String {
     }
 
     if !updated {
-        lines.push(replacement);
+        // Se ci sono intestazioni [sezione], inserisce la chiave prima della prima
+        // sezione cosi resta nel top-level flat del file TOML.
+        let insert_pos = lines.iter().position(|l| l.trim().starts_with('['));
+        match insert_pos {
+            Some(pos) => lines.insert(pos, replacement),
+            None => lines.push(replacement),
+        }
     }
 
     let mut out = lines.join("\n");
@@ -342,12 +352,17 @@ where
 }
 
 /// Parsa un percorso non vuoto con espansione `~/`; su stringa vuota lascia il default.
-fn parse_path_field(key: &str, value: &str, target: &mut PathBuf, warnings: &mut Vec<String>) {
+fn parse_path_field(
+    key: &str,
+    value: &str,
+    home: Option<&str>,
+    target: &mut PathBuf,
+    warnings: &mut Vec<String>,
+) {
     if value.is_empty() {
         warnings.push(format!("{key} vuoto; uso default {}", target.display()));
     } else {
-        let home = std::env::var("HOME").ok();
-        *target = expand_tilde(value, home.as_deref());
+        *target = expand_tilde(value, home);
     }
 }
 
@@ -410,6 +425,12 @@ fn validate_and_fix(vad: &mut VadConfig, warnings: &mut Vec<String>) {
 /// vuote, commenti `# ...` (anche inline) e intestazioni `[...]`. Chiavi sconosciute
 /// o valori non parsabili/fuori range mantengono il default e producono un warning.
 pub fn parse_config_str(content: &str) -> (Config, Vec<String>) {
+    let home = std::env::var("HOME").ok();
+    parse_config_str_with_home(content, home.as_deref())
+}
+
+/// Variante pura e deterministica di `parse_config_str` (non legge `HOME` dall'ambiente).
+pub fn parse_config_str_with_home(content: &str, home: Option<&str>) -> (Config, Vec<String>) {
     let mut cfg = Config::default();
     let mut warnings = Vec::new();
 
@@ -452,11 +473,21 @@ pub fn parse_config_str(content: &str) -> (Config, Vec<String>) {
                     "inserter_backend = '{other}' non valido (attesi 'auto' | 'dotool' | 'ydotool'); uso default 'auto'"
                 )),
             },
-            "dotool_client_bin" => parse_path_field(key, value, &mut cfg.dotool_client_bin, &mut warnings),
-            "ydotool_client_bin" => parse_path_field(key, value, &mut cfg.ydotool_client_bin, &mut warnings),
-            "tinyasr_model_path" => parse_path_field(key, value, &mut cfg.tinyasr_model_path, &mut warnings),
-            "tinyasr_vad_path" => parse_path_field(key, value, &mut cfg.tinyasr_vad_path, &mut warnings),
-            "tinyasr_lid_path" => parse_path_field(key, value, &mut cfg.tinyasr_lid_path, &mut warnings),
+            "dotool_client_bin" => {
+                parse_path_field(key, value, home, &mut cfg.dotool_client_bin, &mut warnings)
+            }
+            "ydotool_client_bin" => {
+                parse_path_field(key, value, home, &mut cfg.ydotool_client_bin, &mut warnings)
+            }
+            "tinyasr_model_path" => {
+                parse_path_field(key, value, home, &mut cfg.tinyasr_model_path, &mut warnings)
+            }
+            "tinyasr_vad_path" => {
+                parse_path_field(key, value, home, &mut cfg.tinyasr_vad_path, &mut warnings)
+            }
+            "tinyasr_lid_path" => {
+                parse_path_field(key, value, home, &mut cfg.tinyasr_lid_path, &mut warnings)
+            }
             "tinyasr_lang" => {
                 if value.is_empty() {
                     warnings.push(format!(
@@ -798,10 +829,20 @@ tinyasr_lid_path = ""
 
     #[test]
     fn parse_tinyasr_path_espande_tilde_con_home() {
-        let (cfg, warnings) = parse_config_str("tinyasr_model_path = \"~/m.tzf\"\n");
+        let (cfg, warnings) =
+            parse_config_str_with_home("tinyasr_model_path = \"~/m.tzf\"\n", Some("/home/test"));
         assert!(warnings.is_empty(), "warning inattesi: {warnings:?}");
-        let expected = expand_tilde("~/m.tzf", std::env::var("HOME").ok().as_deref());
-        assert_eq!(cfg.tinyasr_model_path, expected);
+        assert_eq!(cfg.tinyasr_model_path, PathBuf::from("/home/test/m.tzf"));
+    }
+
+    #[test]
+    fn set_config_key_in_toml_inserisce_prima_di_sezione() {
+        let input = "mode = \"auto_flush\"\n[vad]\nsilence_flush_ms = 800\n";
+        let updated = set_config_key_in_toml(input, "tinyasr_lang", "pt");
+        assert_eq!(
+            updated,
+            "mode = \"auto_flush\"\ntinyasr_lang = \"pt\"\n[vad]\nsilence_flush_ms = 800\n"
+        );
     }
 
     #[test]
