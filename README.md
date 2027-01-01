@@ -1,55 +1,55 @@
 # linux-speaker
 
-Mini-app nativa in **Rust** per Linux (Wayland/X11 + PipeWire, testata su Ubuntu GNOME) dedicata alla dettatura vocale locale multilingua (**IT / EN / ES / PT**) con **0 MB di VRAM**.
+Native **Rust** mini-app for Linux (Wayland/X11 + PipeWire, tested on Ubuntu GNOME) for local multilingual voice dictation (**IT / EN / ES / PT**) with **0 MB VRAM**.
 
-Di default usa **`TinyASR`** (`dkaraush/tinyasr`, Rust puro CPU) + **`tinylid`** (rilevamento automatico della lingua per segmento) dentro la pipeline **`AutoFlush`** sulle pause. Mantiene **`parakeet-cli`** e la modalita' **`Batch`** come fallback configurabili.
+By default it uses **`TinyASR`** (`dkaraush/tinyasr`, pure Rust on CPU) + **`tinylid`** (automatic per-segment language detection) inside the **`AutoFlush`** pause-based pipeline. It keeps **`parakeet-cli`** and **`Batch`** mode as configurable fallbacks.
 
-## Stato attuale
-- **Build e test:** `cargo check` (0 warning), `cargo check --no-default-features` (0 warning), `cargo test` (113/113 verdi), `cargo build --release` OK.
-- **Inserimento:** `dotoolc` / `ydotool` con auto-detection (`inserter_backend = "auto"`).
-- **Tray:** `ksni` `StatusNotifierItem` (verde = pronta, rosso = registrazione, blu = trascrizione) + sottomenu `Lingua` (solo su `TinyASR`).
-- **Hotkey:** `Scroll Lock` (codice `70`) con riconnessione automatica dopo sleep della tastiera.
+## Current status
+- **Build and tests:** `cargo check` (0 warnings), `cargo check --no-default-features` (0 warnings), `cargo test` (116/116 passing), `cargo build --release` OK.
+- **Insertion:** `dotoolc` / `ydotool` with auto-detection (`inserter_backend = "auto"`).
+- **Tray:** `ksni` `StatusNotifierItem` (green = ready, red = recording, blue = transcribing) + `Language` submenu (only with `TinyASR`).
+- **Hotkey:** `Scroll Lock` (code `70`) with automatic reconnection after keyboard sleep.
 
-## Caratteristiche principali
-- **Hotkey globale dinamica** (`evdev`, default `Scroll Lock`, codice `70`): nessuna configurazione statica `/dev/input/eventX`.
-- **Tray icon `StatusNotifierItem` (`ksni`)** con `S` bianca e 3 stati: **verde** (pronta), **rosso** (registrazione), **blu** (trascrizione).
-- **Auto-flush sulle pause (`AutoFlush`, default):** trascrive e inserisce il testo mentre continui a parlare tramite `pw-record --raw`, VAD RMS adattivo con isteresi e coda FIFO ordinata.
-- **Inserimento universale:** `dotoolc type` / `ydotool` con auto-detection (funziona su editor, browser e terminali senza sporcare la clipboard).
-- **Filtro vocalizzazioni spurie:** scarta suoni isolati da tosse/risate/esitazioni (`"Aaa"`, `"Ahah"`, `"Ehm"`, `"Uh"`).
-- **Zero file audio accumulati:** i WAV temporanei in `/tmp/` vengono rimossi subito dopo ogni trascrizione e allo shutdown.
+## Main features
+- **Dynamic global hotkey** (`evdev`, default `Scroll Lock`, code `70`): no static `/dev/input/eventX` configuration.
+- **`StatusNotifierItem` (`ksni`) tray icon** with a white `S` and 3 states: **green** (ready), **red** (recording), **blue** (transcribing).
+- **Auto-flush on pauses (`AutoFlush`, default):** transcribes and inserts text while you keep speaking via `pw-record --raw`, adaptive RMS VAD with hysteresis, and an ordered FIFO queue.
+- **Universal insertion:** `dotoolc type` / `ydotool` with auto-detection (works in editors, browsers and terminals without touching the clipboard).
+- **Spurious vocalization filter:** discards isolated cough/laugh/hesitation sounds (`"Aaa"`, `"Ahah"`, `"Ehm"`, `"Uh"`).
+- **Zero accumulated audio files:** temporary WAVs in `/tmp/` are removed right after each transcription and on shutdown.
 
-## Prerequisiti di sistema
-- Rust (`rustc` + `cargo`, testato con `1.101.0`)
+## System prerequisites
+- Rust (`rustc` + `cargo`, tested with `1.101.0`)
 - `pipewire` (`pw-record`)
-- `dotool` con demone `dotoold` attivo (oppure `ydotool`)
-- Utente nel gruppo `input` (`groups | grep input`)
-- Su GNOME: estensione `ubuntu-appindicators` per la tray icon
+- `dotool` with the `dotoold` daemon running (or `ydotool`)
+- User in the `input` group (`groups | grep input`)
+- On GNOME: `ubuntu-appindicators` extension for the tray icon
 
-## Installazione rapida (default `TinyASR`)
+## Quick install (default `TinyASR`)
 ```bash
-# 1. Scarica i modelli TinyASR (~38 MB compressi -> ~/.local/share/linux-speaker/models/)
+# 1. Download the TinyASR models (~38 MB compressed -> ~/.local/share/linux-speaker/models/)
 ./scripts/download-tinyasr-models.sh
 
-# 2. Compila in release e installa binario, icona SVG e launcher desktop in ~/.local/
+# 2. Build in release mode and install the binary, SVG icon and desktop launcher in ~/.local/
 ./scripts/install.sh --build
 
-# 3. Avvia
+# 3. Run
 linux-speaker
 ```
-Per rimuovere binario, icona e launcher (lasciando intatta la config):
+To remove the binary, icon and launcher (leaving the config untouched):
 ```bash
 ./scripts/install.sh --uninstall
 ```
 
-## Configurazione (`~/.config/linux-speaker/config.toml`)
-Tutti i campi sono opzionali; se il file manca vengono usati i default. Esempio:
+## Configuration (`~/.config/linux-speaker/config.toml`)
+All fields are optional; if the file is missing, the defaults are used. Example:
 ```toml
 stt_backend = "tinyasr"     # "tinyasr" (default) | "parakeet"
 tinyasr_lang = "auto"       # "auto" (default, tinylid) | "it" | "en" | "es" | "pt"
 inserter_backend = "auto"   # "auto" (default: dotoolc -> ydotool) | "dotool" | "ydotool"
 mode = "auto_flush"         # "auto_flush" (default) | "batch"
 
-# Tuning VAD (valori consigliati su mavek-pc)
+# VAD tuning (recommended values on mavek-pc)
 min_speech_rms = 0.006
 silence_flush_ms = 1000
 pre_roll_ms = 450
@@ -57,22 +57,22 @@ post_roll_ms = 450
 vad_debug = false
 ```
 
-## Fallback `parakeet-cli` (opzionale)
-Compila `parakeet-cli` da `whisper.cpp v1.9.6` (solo CPU) e scarica `ggml-parakeet-tdt-0.6b-v3-q8_0.bin` (~638 MB), poi imposta `stt_backend = "parakeet"` in `config.toml`.
-Per compilare senza `tinyasr`:
+## `parakeet-cli` fallback (optional)
+Build `parakeet-cli` from `whisper.cpp v1.9.6` (CPU only) and download `ggml-parakeet-tdt-0.6b-v3-q8_0.bin` (~638 MB), then set `stt_backend = "parakeet"` in `config.toml`.
+To build without `tinyasr`:
 ```bash
 cargo build --release --no-default-features
 ```
 
-## Test
+## Tests
 ```bash
 cargo check
 cargo check --no-default-features
 cargo test
 ```
 
-## Documentazione
-- [docs/adr/](docs/adr/) - Decisioni architetturali (ADR)
-- [docs/design-auto-flush.md](docs/design-auto-flush.md) - Design pipeline `AutoFlush` / VAD
-- [docs/poc-tinyasr.md](docs/poc-tinyasr.md) - POC e benchmark comparativo `TinyASR` vs `parakeet-cli`
-- [AGENTS.md](AGENTS.md) - Regole specifiche del repository per agenti AI
+## Documentation
+- [docs/adr/](docs/adr/) - Architectural decisions (ADRs)
+- [docs/design-auto-flush.md](docs/design-auto-flush.md) - `AutoFlush` / VAD pipeline design
+- [docs/poc-tinyasr.md](docs/poc-tinyasr.md) - `TinyASR` vs `parakeet-cli` POC and comparative benchmark
+- [AGENTS.md](AGENTS.md) - Repository-specific rules for AI agents

@@ -1,16 +1,16 @@
-# ADR 0001: Architettura nativa Rust con vincolo 0 MB VRAM
+# ADR 0001: Native Rust architecture with a 0 MB VRAM constraint
 
-- **Stato:** Accettata
-- **Data:** 2026-12-31
+- **Status:** Accepted
+- **Date:** 2026-12-31
 
-## Contesto
-`linux-speaker` e' una mini-app Linux per dettatura vocale locale (Wayland/X11 + PipeWire, testata su Ubuntu GNOME) che deve convivere sullo stesso sistema con carichi GPU locali (`llama.cpp` / `llama-router` su 6 GB VRAM) senza causare conflitti di memoria o OOM.
+## Context
+`linux-speaker` is a Linux mini-app for local voice dictation (Wayland/X11 + PipeWire, tested on Ubuntu GNOME) that must coexist on the same system with local GPU workloads (`llama.cpp` / `llama-router` on 6 GB VRAM) without causing memory conflicts or OOM.
 
-## Decisione
-- Sviluppare l'applicazione come binario nativo **Rust** minimale (`linux-speaker`), con consumo RAM ridotto, avvio istantaneo e zero runtime esterni (niente JVM, niente venv Python).
-- Mantenere l'inferenza STT rigorosamente su **CPU** (**0 MB VRAM** sempre, sia in idle sia durante la trascrizione).
-- Limitare l'interfaccia utente a **tray icon** e **hotkey globale**, senza UI di configurazione complessa.
+## Decision
+- Develop the application as a minimal native **Rust** binary (`linux-speaker`), with low RAM usage, instant startup, and zero external runtimes (no JVM, no Python venv).
+- Keep STT inference strictly on **CPU** (**0 MB VRAM** at all times, both idle and during transcription).
+- Limit the user interface to a **tray icon** and a **global hotkey**, with no complex configuration UI.
 
-## Alternative scartate
-- *Estendere VoskDemo (Java/JavaFX):* ~250 MB di JVM sempre in RAM e codebase piu' ampio.
-- *Prototipo Python:* dipendenze venv/GTK/AppIndicator piu' fragili.
+## Rejected alternatives
+- *Extend VoskDemo (Java/JavaFX):* ~250 MB of JVM always in RAM and a larger codebase.
+- *Python prototype:* more fragile venv/GTK/AppIndicator dependencies.

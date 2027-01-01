@@ -1,136 +1,136 @@
-# POC e benchmark: `TelegramMessenger/TinyASR` (`en-es-it-pt`) vs `parakeet-cli`
+# POC and benchmark: `TelegramMessenger/TinyASR` (`en-es-it-pt`) vs `parakeet-cli`
 
-Data: 2026-12-31
-Task: 18 (solo POC isolato in `/tmp/tinyasr-poc/` e report, nessuna modifica a `src/`, `Cargo.toml`, `Cargo.lock`).
+Date: 2026-12-31
+Task: 18 (isolated POC only in `/tmp/tinyasr-poc/` and report, no changes to `src/`, `Cargo.toml`, `Cargo.lock`).
 
-## 1. Sintesi esecutiva e verdetto Go/No-Go
+## 1. Executive summary and Go/No-Go verdict
 
-**Verdetto: GO condizionato per modalita batch (`Caso A`), NO-GO per streaming `Partial` con `dotoolc`.**
+**Verdict: conditional GO for batch mode (`Case A`), NO-GO for `Partial` streaming with `dotoolc`.**
 
-- **`TinyASR` batch (`Transcription` dietro il trait `Transcriber` esistente):** e **6x-10x piu veloce** di `parakeet-cli` (RTF 0,0094-0,0153, pari a 65x-106x realtime su CPU), usa **8x meno RAM RSS** (~70-130 MB vs ~809-1098 MB) e conferma **0 MB VRAM**. Zero dipendenze esterne, pure Rust, licenza Apache-2.0, nessun FFI.
-- **Qualita IT+EN:** molto buona ma leggermente inferiore a `parakeet-tdt-0.6b-v3` su alcuni termini tecnici inglesi (`pull request` -> `pool request`, `Docker Compose` -> `Dogger Compose`). Per questo conviene mantenere `parakeet-cli` come default e valutare `tinyasr` come backend opzionale ultra-leggero.
-- **Streaming parola-per-parola (`Session` + `Event::Partial`):** **NO-GO**. Il 54%-71% degli aggiornamenti `Partial` contiene revisioni non-append che richiederebbero raffiche di backspace su `dotoolc`, rompendo il principio KISS e rischiando di corrompere il testo su app Wayland/GUI. Inoltre `stream` ha un RTF 12x-19x peggiore del `batch` (0,114-0,182 vs 0,0094-0,0153) a causa dei re-decode continui.
+- **`TinyASR` batch (`Transcription` behind the existing `Transcriber` trait):** is **6x-10x faster** than `parakeet-cli` (RTF 0.0094-0.0153, i.e. 65x-106x realtime on CPU), uses **8x less RSS RAM** (~70-130 MB vs ~809-1098 MB), and confirms **0 MB VRAM**. Zero external dependencies, pure Rust, Apache-2.0 license, no FFI.
+- **IT+EN quality:** very good but slightly inferior to `parakeet-tdt-0.6b-v3` on some English technical terms (`pull request` -> `pool request`, `Docker Compose` -> `Dogger Compose`). For this reason it is best to keep `parakeet-cli` as default and consider `tinyasr` as an optional ultra-light backend.
+- **Word-by-word streaming (`Session` + `Event::Partial`):** **NO-GO**. 54%-71% of `Partial` updates contain non-append revisions that would require bursts of backspaces through `dotoolc`, breaking the KISS principle and risking text corruption in Wayland/GUI apps. Additionally, `stream` has an RTF 12x-19x worse than `batch` (0.114-0.182 vs 0.0094-0.0153) due to continuous re-decoding.
 
-## 2. Analisi architetturale di `dkaraush/tinyasr`
+## 2. Architectural analysis of `dkaraush/tinyasr`
 
-### Struttura del repository e dipendenze
+### Repository structure and dependencies
 - **Crate:** `tinyasr` v0.1.0, `edition = "2024"`, `license = "Apache-2.0"`, `#![deny(unsafe_code)]`, `crate-type = ["rlib", "staticlib"]`.
-- **Dipendenze Cargo:** **nessuna** (`[dependencies]` vuoto). Solo std (opzionale, abilitata di default) e feature opzionale `c-api`.
-- **Compilazione su `mavek-pc` (`rustc 1.101.0`):** `cargo build --release` del harness in `/tmp/tinyasr-poc/bench` completato in **4,75 s** con un solo warning (`dead_code` sul campo `code0` in `src/model.rs`).
-- **Nota `edition = "2024"`:** `linux-speaker` e in `edition = "2021"`; con `rustc 1.101.0` la compilazione mista funziona senza problemi (verificato nel POC), ma va tenuto presente l'MSRV.
-- **Nessuna CLI integrata:** il repository espone solo la libreria Rust (`rlib`/`staticlib`) e header C (`include/tinyasr.h`, `include/tinylid.h`). Per il POC e stato creato un binario minimale `/tmp/tinyasr-poc/bench/src/main.rs` senza FFI.
+- **Cargo dependencies:** **none** (empty `[dependencies]`). Only std (optional, enabled by default) and the optional `c-api` feature.
+- **Compilation on `mavek-pc` (`rustc 1.101.0`):** `cargo build --release` of the harness in `/tmp/tinyasr-poc/bench` completed in **4.75 s** with a single warning (`dead_code` on the `code0` field in `src/model.rs`).
+- **`edition = "2024"` note:** `linux-speaker` is on `edition = "2021"`; with `rustc 1.101.0` mixed compilation works without issues (verified in the POC), but the MSRV must be kept in mind.
+- **No built-in CLI:** the repository only exposes the Rust library (`rlib`/`staticlib`) and C headers (`include/tinyasr.h`, `include/tinylid.h`). For the POC a minimal binary `/tmp/tinyasr-poc/bench/src/main.rs` was created without FFI.
 
-### Modelli richiesti
-- `en-es-it-pt.tzf.gz`: 31 MB compresso, **36 MB decompresso** (`en-es-it-pt.tzf`). La libreria richiede il file `.tzf` non compresso.
-- `silero_vad.onnx.gz`: 1,9 MB compresso, **2,2 MB decompresso** (`silero_vad.onnx`). Obbligatorio per `Models::load` / `Models::load_file`.
-- Opzionali (non usati nel POC): `tinylid.bin` (~4 MB, identificazione lingua parlata) e `tinypar.tpar` (~700 KB, divisione automatica in paragrafi >300 caratteri).
-- Lingue nel pack: `["en", "es", "it", "pt"]`.
+### Required models
+- `en-es-it-pt.tzf.gz`: 31 MB compressed, **36 MB decompressed** (`en-es-it-pt.tzf`). The library requires the uncompressed `.tzf` file.
+- `silero_vad.onnx.gz`: 1.9 MB compressed, **2.2 MB decompressed** (`silero_vad.onnx`). Mandatory for `Models::load` / `Models::load_file`.
+- Optional (not used in the POC): `tinylid.bin` (~4 MB, spoken language identification) and `tinypar.tpar` (~700 KB, automatic paragraph splitting for >300 characters).
+- Languages in the pack: `["en", "es", "it", "pt"]`.
 
-### Vincolo lingua singola
-`tinyasr` **non** fa code-switching automatico: `Session::new` e `Transcription::new` richiedono esattamente una lingua (es. `"it"` oppure `"en"`). Nella pratica, passando `"it"` sul pack `en-es-it-pt`, il modello riconosce comunque la maggior parte dei termini tecnici inglesi comuni.
+### Single-language constraint
+`tinyasr` does **not** do automatic code-switching: `Session::new` and `Transcription::new` require exactly one language (e.g. `"it"` or `"en"`). In practice, passing `"it"` on the `en-es-it-pt` pack, the model still recognizes most common English technical terms.
 
-### API batch vs streaming e stabilita dei token
+### Batch vs streaming API and token stability
 1. **`Transcription` (batch / full-context, `beam = 4`):**
-   - Si alimenta con `push(&[f32])` (PCM mono 16 kHz) e `finish()`.
-   - Taglia automaticamente alle pause tramite il Silero VAD interno e restituisce un iteratore di `Vec<Word>`.
-   - Output **append-only e definitivo**: nessuna revisione, nessuna necessita di backspace su `dotoolc`.
-2. **`Session` (streaming live):**
-   - Emette 4 tipi di eventi:
-     - `Event::Commit(Vec<Word>)`: parole finali e immutabili (append-only).
-     - `Event::Partial { open, tail }`: testo provvisorio continuamente riscritto (re-decode full-context ogni ~0,32 s + tail streaming greedy).
-     - `Event::Replace(Vec<Word>)`: emesso solo a `finish()` quando e caricato `tinypar` (0 occorrenze nei nostri test senza `tinypar`).
-     - `Event::Eou { at, p }`: diagnostica di fine frase.
-   - Stabilita misurata degli eventi `Partial` (quante volte il nuovo testo non e un semplice prefisso/estensione del precedente):
-     - `output.wav` (4,13 s): 10 `Partial`, **7 revisioni non-append (70%)**, 1 `Commit`.
-     - `test_it_en_20s.wav` (20,00 s): 52 `Partial`, **37 revisioni non-append (71%)**, 3 `Commit`, primo `Commit` a 2,12 s.
-     - `test_it_en.wav` (46,53 s): 100 `Partial`, **60 revisioni non-append (60%)**, 5 `Commit`, primo `Commit` a 2,07 s.
-     - `jfk.wav` (11,00 s): 24 `Partial`, **13 revisioni non-append (54%)**, 3 `Commit`, primo `Commit` a 0,24 s.
+   - Fed with `push(&[f32])` (16 kHz mono PCM) and `finish()`.
+   - Automatically splits on pauses via the internal Silero VAD and returns an iterator of `Vec<Word>`.
+   - **Append-only and final** output: no revisions, no need for backspaces through `dotoolc`.
+2. **`Session` (live streaming):**
+   - Emits 4 event types:
+     - `Event::Commit(Vec<Word>)`: final, immutable words (append-only).
+     - `Event::Partial { open, tail }`: provisional text continuously rewritten (full-context re-decode every ~0.32 s + greedy streaming tail).
+     - `Event::Replace(Vec<Word>)`: emitted only on `finish()` when `tinypar` is loaded (0 occurrences in our tests without `tinypar`).
+     - `Event::Eou { at, p }`: end-of-sentence diagnostics.
+   - Measured stability of `Partial` events (how often the new text is not a simple prefix/extension of the previous one):
+     - `output.wav` (4.13 s): 10 `Partial`, **7 non-append revisions (70%)**, 1 `Commit`.
+     - `test_it_en_20s.wav` (20.00 s): 52 `Partial`, **37 non-append revisions (71%)**, 3 `Commit`, first `Commit` at 2.12 s.
+     - `test_it_en.wav` (46.53 s): 100 `Partial`, **60 non-append revisions (60%)**, 5 `Commit`, first `Commit` at 2.07 s.
+     - `jfk.wav` (11.00 s): 24 `Partial`, **13 non-append revisions (54%)**, 3 `Commit`, first `Commit` at 0.24 s.
 
-## 3. Metodologia e campioni audio del benchmark
+## 3. Benchmark methodology and audio samples
 
-Ambiente:
-- CPU: 16 core logici; entrambi i motori configurati con **8 thread CPU**.
-- GPU: NVIDIA GeForce GTX 1660 SUPER (6144 MiB VRAM). VRAM misurata con `nvidia-smi --query-gpu=memory.used --format=csv,noheader`.
+Environment:
+- CPU: 16 logical cores; both engines configured with **8 CPU threads**.
+- GPU: NVIDIA GeForce GTX 1660 SUPER (6144 MiB VRAM). VRAM measured with `nvidia-smi --query-gpu=memory.used --format=csv,noheader`.
 - `parakeet-cli`: `/opt/WhisperCpp/whisper.cpp/build/bin/parakeet-cli -m /opt/WhisperCpp/whisper.cpp/models/ggml-parakeet-tdt-0.6b-v3-q8_0.bin -ng -t 8 -np -f <wav>`.
-- `tinyasr-bench`: `/tmp/tinyasr-poc/bench/target/release/tinyasr-bench` con `en-es-it-pt.tzf` e `silero_vad.onnx`, 8 thread, modalita `batch` (`beam = 4`) e `stream` (chunk da 160 ms / 2560 sample).
-- Tempo e RAM RSS misurati con `/usr/bin/time -v`.
+- `tinyasr-bench`: `/tmp/tinyasr-poc/bench/target/release/tinyasr-bench` with `en-es-it-pt.tzf` and `silero_vad.onnx`, 8 threads, `batch` mode (`beam = 4`) and `stream` (160 ms / 2560 sample chunks).
+- Time and RSS RAM measured with `/usr/bin/time -v`.
 
-Origine dei campioni (tutti PCM s16le, 16 kHz, mono; originali non modificati):
-1. `/opt/WhisperCpp/whisper.cpp/output.wav` (4,13 s): frase breve in italiano.
-2. `/tmp/tinyasr-poc/test_it_en_20s.wav` (20,00 s): monologo misto IT+EN tecnico (primi 20 s estratti con `ffmpeg -t 20` da `/tmp/test_it_en.wav`).
-3. `/tmp/test_it_en.wav` (46,53 s): monologo completo misto IT+EN tecnico.
-4. `/opt/WhisperCpp/whisper.cpp/samples/jfk.wav` (11,00 s): campione inglese standard di `whisper.cpp`.
+Sample sources (all PCM s16le, 16 kHz, mono; originals unmodified):
+1. `/opt/WhisperCpp/whisper.cpp/output.wav` (4.13 s): short Italian sentence.
+2. `/tmp/tinyasr-poc/test_it_en_20s.wav` (20.00 s): mixed IT+EN technical monologue (first 20 s extracted with `ffmpeg -t 20` from `/tmp/test_it_en.wav`).
+3. `/tmp/test_it_en.wav` (46.53 s): full mixed IT+EN technical monologue.
+4. `/opt/WhisperCpp/whisper.cpp/samples/jfk.wav` (11.00 s): standard `whisper.cpp` English sample.
 
-*Nota:* sul sistema non erano presenti `espeak-ng`, `espeak`, `pico2wave` o `piper`, quindi si sono usati questi 4 campioni audio reali gia presenti in locale.
+*Note:* `espeak-ng`, `espeak`, `pico2wave`, or `piper` were not available on the system, so these 4 real audio samples already present locally were used.
 
-## 4. Risultati quantitativi
+## 4. Quantitative results
 
-### Latenza, RTF e RAM RSS
+### Latency, RTF and RSS RAM
 
-Per `tinyasr-bench` il caricamento modello in memoria (`LOAD_MS`) e stato costante tra **141 ms e 148 ms** per processo. Il tempo `Inf` indica la sola inferenza dopo il load; `Wall` indica il tempo totale del processo.
+For `tinyasr-bench` the model load into memory (`LOAD_MS`) was constant between **141 ms and 148 ms** per process. `Inf` time indicates inference only after load; `Wall` indicates total process time.
 
-| Campione | Durata | Motore | Wall (s) | Inf (ms) | RTF (inf) | Max RSS (MB) |
+| Sample | Duration | Engine | Wall (s) | Inf (ms) | RTF (inf) | Max RSS (MB) |
 |---|---:|---|---:|---:|---:|---:|
-| `output.wav` (IT breve) | 4,13 s | `parakeet-cli` | 1,19 s | n/d | 0,288* | 790 MB (808 984 KB) |
-| `output.wav` (IT breve) | 4,13 s | `TinyASR batch` | 0,18 s | 40,0 ms | 0,0097 | 68 MB (69 844 KB) |
-| `output.wav` (IT breve) | 4,13 s | `TinyASR stream` | 0,62 s | 471,6 ms | 0,1143 | 82 MB (84 168 KB) |
-| `test_it_en_20s.wav` (IT+EN) | 20,00 s | `parakeet-cli` | 1,26 s | n/d | 0,063* | 896 MB (917 476 KB) |
-| `test_it_en_20s.wav` (IT+EN) | 20,00 s | `TinyASR batch` | 0,46 s | 305,2 ms | 0,0153 | 120 MB (122 760 KB) |
-| `test_it_en_20s.wav` (IT+EN) | 20,00 s | `TinyASR stream` | 3,78 s | 3 634,4 ms | 0,1817 | 110 MB (113 128 KB) |
-| `test_it_en.wav` (IT+EN) | 46,53 s | `parakeet-cli` | 2,70 s | n/d | 0,058* | 1 072 MB (1 098 204 KB) |
-| `test_it_en.wav` (IT+EN) | 46,53 s | `TinyASR batch` | 0,59 s | 436,2 ms | 0,0094 | 127 MB (130 192 KB) |
-| `test_it_en.wav` (IT+EN) | 46,53 s | `TinyASR stream` | 8,25 s | 8 097,4 ms | 0,1740 | 128 MB (130 740 KB) |
-| `jfk.wav` (EN) | 11,00 s | `parakeet-cli` | 0,89 s | n/d | 0,081* | 836 MB (856 132 KB) |
-| `jfk.wav` (EN) | 11,00 s | `TinyASR batch` | 0,28 s | 130,4 ms | 0,0119 | 84 MB (85 832 KB) |
-| `jfk.wav` (EN) | 11,00 s | `TinyASR stream` | 1,50 s | 1 358,4 ms | 0,1235 | 96 MB (98 112 KB) |
+| `output.wav` (short IT) | 4.13 s | `parakeet-cli` | 1.19 s | n/a | 0.288* | 790 MB (808 984 KB) |
+| `output.wav` (short IT) | 4.13 s | `TinyASR batch` | 0.18 s | 40.0 ms | 0.0097 | 68 MB (69 844 KB) |
+| `output.wav` (short IT) | 4.13 s | `TinyASR stream` | 0.62 s | 471.6 ms | 0.1143 | 82 MB (84 168 KB) |
+| `test_it_en_20s.wav` (IT+EN) | 20.00 s | `parakeet-cli` | 1.26 s | n/a | 0.063* | 896 MB (917 476 KB) |
+| `test_it_en_20s.wav` (IT+EN) | 20.00 s | `TinyASR batch` | 0.46 s | 305.2 ms | 0.0153 | 120 MB (122 760 KB) |
+| `test_it_en_20s.wav` (IT+EN) | 20.00 s | `TinyASR stream` | 3.78 s | 3 634.4 ms | 0.1817 | 110 MB (113 128 KB) |
+| `test_it_en.wav` (IT+EN) | 46.53 s | `parakeet-cli` | 2.70 s | n/a | 0.058* | 1 072 MB (1 098 204 KB) |
+| `test_it_en.wav` (IT+EN) | 46.53 s | `TinyASR batch` | 0.59 s | 436.2 ms | 0.0094 | 127 MB (130 192 KB) |
+| `test_it_en.wav` (IT+EN) | 46.53 s | `TinyASR stream` | 8.25 s | 8 097.4 ms | 0.1740 | 128 MB (130 740 KB) |
+| `jfk.wav` (EN) | 11.00 s | `parakeet-cli` | 0.89 s | n/a | 0.081* | 836 MB (856 132 KB) |
+| `jfk.wav` (EN) | 11.00 s | `TinyASR batch` | 0.28 s | 130.4 ms | 0.0119 | 84 MB (85 832 KB) |
+| `jfk.wav` (EN) | 11.00 s | `TinyASR stream` | 1.50 s | 1 358.4 ms | 0.1235 | 96 MB (98 112 KB) |
 
-`*` Per `parakeet-cli` l'RTF e calcolato sul tempo wall (include avvio processo e caricamento modello da 668 MB ad ogni invocazione). In un servizio persistente `TinyASR batch` elimina completamente anche i 141 ms di `LOAD_MS`, restando a **40 ms** per 4 s di audio e **436 ms** per 46,5 s di audio.
+`*` For `parakeet-cli` the RTF is computed on wall time (includes process startup and 668 MB model loading at every invocation). In a persistent service `TinyASR batch` also completely eliminates the 141 ms `LOAD_MS`, staying at **40 ms** for 4 s of audio and **436 ms** for 46.5 s of audio.
 
-### Verifica VRAM (0 MB confermati)
-- Baseline `nvidia-smi` prima del benchmark `TinyASR`: **472 MiB**.
-- Dopo l'esecuzione completa di tutti i run `TinyASR` (`batch` e `stream`): **472 MiB**.
-- Dopo `parakeet-cli -ng` su `test_it_en_20s.wav`: **472 MiB**.
-- Delta VRAM attribuibile a `TinyASR`: **0 MB**.
-- Nota su `parakeet-cli`: anche con `-ng` il log su stderr elenca la GPU rilevata (`NVIDIA GeForce GTX 1660 SUPER`), ma la memoria allocata resta invariata.
+### VRAM verification (0 MB confirmed)
+- `nvidia-smi` baseline before the `TinyASR` benchmark: **472 MiB**.
+- After running all `TinyASR` runs to completion (`batch` and `stream`): **472 MiB**.
+- After `parakeet-cli -ng` on `test_it_en_20s.wav`: **472 MiB**.
+- VRAM delta attributable to `TinyASR`: **0 MB**.
+- Note on `parakeet-cli`: even with `-ng` the stderr log lists the detected GPU (`NVIDIA GeForce GTX 1660 SUPER`), but allocated memory remains unchanged.
 
-## 5. Confronto qualitativo delle trascrizioni
+## 5. Qualitative comparison of transcriptions
 
-### 1. `output.wav` (IT breve, 4,13 s)
+### 1. `output.wav` (short IT, 4.13 s)
 - **`parakeet-cli`:** `Che versione di intelligenza artificiale sei?`
 - **`TinyASR batch`:** `Che versione di Intelligenza artificiale sei?`
 - **`TinyASR stream`:** `Che versione di Intelligenza artificiale sei?`
-- Valutazione: equivalenti; `TinyASR` mette una maiuscola superflua su `Intelligenza`.
+- Assessment: equivalent; `TinyASR` puts an unnecessary capital on `Intelligenza`.
 
-### 2. `test_it_en_20s.wav` (IT+EN tecnico, 20,00 s)
+### 2. `test_it_en_20s.wav` (technical IT+EN, 20.00 s)
 - **`parakeet-cli`:** `Faccio una commit e push sul branch main, poi rilascio dopo Compose e apro una pull request su GitHub. Se il build fallisce controllo i log con journal control e sistemo le config di Vost Demo. Dopodiché cerco di`
 - **`TinyASR batch`:** `Faccio una commit e push sul branch main, poi rilascio Dogger Compose e apro una pull request su GitHub. Se il build fallisce, controllo i log con Journal control e sistemo le config di wosk demo. Dopodiché cerco di...`
 - **`TinyASR stream`:** `Faccio una commit e push sul branch main, poi rilascio Doc Compose e apro una pool request su GitHub. Se il build fallisce, controllo i log con Journal Control e sistemo le config di Wosk demo. Dopodiché cerco di...`
-- Valutazione: entrambi sbagliano `Docker Compose` (`dopo Compose` vs `Dogger Compose` / `Doc Compose`). `TinyASR batch` azzecca `pull request`, `GitHub`, `Dopodiché` e aggiunge correttamente la virgola dopo `fallisce`.
+- Assessment: both get `Docker Compose` wrong (`dopo Compose` vs `Dogger Compose` / `Doc Compose`). `TinyASR batch` gets `pull request`, `GitHub`, `Dopodiché` right and correctly adds the comma after `fallisce`.
 
-### 3. `test_it_en.wav` (IT+EN tecnico completo, 46,53 s)
+### 3. `test_it_en.wav` (full technical IT+EN, 46.53 s)
 - **`parakeet-cli`:** `Faccio una commit e pusho sul branch main, poi rilascio dopo Compose e apro una pull request su GitHub. Se il build fallisce controlli log con giornal control e sistemo le config di Vost Demo. Dopodiché cerco di ottimizzare meglio la situazione in modo tale che tutte le variabili siano collegate alla sua classe principale. Insomma, cerco di rifartualizzare tutto e portare la situazione nel migliore dei modi possibili. Dopo cerco su Google la soluzione e vedo quello che succede.`
 - **`TinyASR batch`:** `Faccio una commit e push sul branch main, poi rilascio Dogger Compose e apro una pool request su GitHub. Se il build fallisce, controllo i log con Journal control e sistemo le config di wosk demo. Dopodiché cerco di ottimizzare meglio la situazione in modo tale che tutte le variabili siano collegate alla sua classe principale. Insomma, cerco di attualizzare tutto e portare la situazione nel migliore dei modi possibili. Dopo cerco su Google la soluzione e vedo quello che succede.`
 - **`TinyASR stream`:** `Faccio una commit e push sul branch main, poi rilascio Doc Compose e apro una pool request su GitHub. Se il build fallisce, controllo i log con Journal Control e sistemo le config di Wosk demo. Dopodiché cerco di ottimizzare meglio la situazione in modo tale che tutte le variabili siano collegate alla sua classe principale. Insomma, cerco di attualizzare tutto e portare la situazione nel migliore dei modi possibili. Dopo cerco su Google la soluzione e vedo quello che succede.`
-- Valutazione: `parakeet-cli` vince su `pull request` e `pusho`; `TinyASR batch` vince su `controllo i log con Journal control` (vs `controlli log con giornal control`), punteggiatura e `attualizzare` (vs `rifartualizzare`). Accenti (`Dopodiché`, `più`) e nomi propri principali (`GitHub`, `Google`) gestiti bene da entrambi.
+- Assessment: `parakeet-cli` wins on `pull request` and `pusho`; `TinyASR batch` wins on `controllo i log con Journal control` (vs `controlli log con giornal control`), punctuation, and `attualizzare` (vs `rifartualizzare`). Accents (`Dopodiché`, `più`) and main proper nouns (`GitHub`, `Google`) are handled well by both.
 
-### 4. `jfk.wav` (EN, 11,00 s)
+### 4. `jfk.wav` (EN, 11.00 s)
 - **`parakeet-cli`:** `And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.`
 - **`TinyASR batch`:** `And so my fellow Americans. Ask not what your country can do for you. Ask what you can do for your country.`
 - **`TinyASR stream`:** `And so my fellow Americans. Ask not what your country can do for you. Ask what you can do for your country.`
-- Valutazione: zero errori lessicali per entrambi; `parakeet-cli` produce punteggiatura piu naturale con le virgole.
+- Assessment: zero lexical errors for both; `parakeet-cli` produces more natural punctuation with commas.
 
-## 6. Impatto architetturale su `linux-speaker` (KISS / SoC)
+## 6. Architectural impact on `linux-speaker` (KISS / SoC)
 
-Il design attuale di `linux-speaker` si presta benissimo a un backend opzionale **batch**, senza modificare `vad.rs`, `inserter.rs`, `recorder.rs`, `state.rs`, `hotkey.rs` o `tray.rs`:
+The current `linux-speaker` design lends itself very well to an optional **batch** backend, without modifying `vad.rs`, `inserter.rs`, `recorder.rs`, `state.rs`, `hotkey.rs`, or `tray.rs`:
 
-1. **`src/transcribe.rs`:** il trait esistente `pub trait Transcriber: Send + Sync { fn transcribe(&self, wav_path: &Path) -> Result<String, String>; }` e gia sufficiente.
-   - Si puo aggiungere una struct `TinyAsrTranscriber` (dietro feature Cargo opzionale `tinyasr`) che carica `tinyasr::Models` una volta sola e usa `Transcription::new(&self.models, &self.lang, DEFAULT_BEAM)` in `transcribe()`.
-   - L'output e gia pronto per `clean_transcript` / `sanitize_segment_text`.
-2. **`src/config.rs`:** aggiungere al massimo un campo `backend` (`"parakeet"` default | `"tinyasr"`) e i percorsi `tinyasr_model_path`, `tinyasr_vad_path`, `tinyasr_lang` (default `"it"`).
-3. **`src/main.rs`:** un semplice `match cfg.backend` che costruisce `Box<dyn Transcriber>`.
-4. **Cosa NON fare:** non introdurre `Session` con `Event::Partial` verso `dotoolc`, perche la percentuale di revisioni non-append (54%-71%) richiederebbe una logica complessa e fragile di backspace su finestre Wayland.
+1. **`src/transcribe.rs`:** the existing trait `pub trait Transcriber: Send + Sync { fn transcribe(&self, wav_path: &Path) -> Result<String, String>; }` is already sufficient.
+   - A struct `TinyAsrTranscriber` can be added (behind the optional Cargo feature `tinyasr`) that loads `tinyasr::Models` once and uses `Transcription::new(&self.models, &self.lang, DEFAULT_BEAM)` in `transcribe()`.
+   - The output is already ready for `clean_transcript` / `sanitize_segment_text`.
+2. **`src/config.rs`:** add at most a `backend` field (`"parakeet"` default | `"tinyasr"`) and the paths `tinyasr_model_path`, `tinyasr_vad_path`, `tinyasr_lang` (default `"it"`).
+3. **`src/main.rs`:** a simple `match cfg.backend` that builds `Box<dyn Transcriber>`.
+4. **What NOT to do:** do not introduce `Session` with `Event::Partial` toward `dotoolc`, because the non-append revision rate (54%-71%) would require complex and fragile backspace logic on Wayland windows.
 
-### Compromessi da approvare con l'utente prima di implementare
-- Aggiunta di `tinyasr` come dipendenza Cargo (git rev fissata, `edition = "2024"`, zero dipendenze transitive, ~4,75 s di compile time) oppure solo come feature opzionale `tinyasr`.
-- Download e decompressione iniziale di `en-es-it-pt.tzf` (36 MB) e `silero_vad.onnx` (2,2 MB) sul disco locale.
-- Scelta del default: consigliato mantenere **`parakeet-cli` come default** (nessuna regressione sui termini inglesi misti e gia installato) e offrire `tinyasr` come modalita leggera per chi vuole meno RAM (~120 MB vs ~900 MB) e latenza di segmento quasi istantanea (~40-305 ms).
+### Trade-offs to approve with the user before implementing
+- Adding `tinyasr` as a Cargo dependency (pinned git rev, `edition = "2024"`, zero transitive dependencies, ~4.75 s compile time) or only as an optional feature `tinyasr`.
+- Initial download and decompression of `en-es-it-pt.tzf` (36 MB) and `silero_vad.onnx` (2.2 MB) to local disk.
+- Default choice: recommended to keep **`parakeet-cli` as default** (no regression on mixed English terms and already installed) and offer `tinyasr` as a lightweight mode for those who want less RAM (~120 MB vs ~900 MB) and near-instant segment latency (~40-305 ms).

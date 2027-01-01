@@ -1,17 +1,17 @@
-# ADR 0003: Inserimento testo via dotoolc/ydotool con auto-detection
+# ADR 0003: Text insertion via dotoolc/ydotool with auto-detection
 
-- **Stato:** Accettata
-- **Data:** 2026-12-31
+- **Status:** Accepted
+- **Date:** 2026-12-31
 
-## Contesto
-Il testo trascritto deve essere inserito nell'applicazione attiva (editor, browser, terminale) su Wayland e X11 senza sporcare gli appunti dell'utente e senza dover distinguere `Ctrl+V` da `Ctrl+Shift+V` nei terminali.
+## Context
+Transcribed text must be inserted into the active application (editor, browser, terminal) on Wayland and X11 without touching the user's clipboard and without having to distinguish `Ctrl+V` from `Ctrl+Shift+V` in terminals.
 
-## Decisione
-- Isolare l'inserimento dietro il trait `TextInserter`.
-- Supportare **`dotoolc type`** (scelta principale, verificata con accenti italiani `è à ò ù`, punteggiatura e `/`) e **`ydotool`** come alternativa compatibile.
-- Usare `inserter_backend = "auto"` come default: rileva automaticamente `dotoolc` e, se assente, ripiega su `ydotool` (forzabile con `"dotool"` o `"ydotool"` in `config.toml`).
-- Aggiungere uno spazio finale dopo ogni testo inserito per separare dettature consecutive.
+## Decision
+- Isolate insertion behind the `TextInserter` trait.
+- Support **`dotoolc type`** (primary choice, verified with Italian accents `è à ò ù`, punctuation and `/`) and **`ydotool`** as a compatible alternative.
+- Use `inserter_backend = "auto"` as the default: automatically detects `dotoolc` and falls back to `ydotool` if absent (forceable with `"dotool"` or `"ydotool"` in `config.toml`).
+- Add a trailing space after each inserted text to separate consecutive dictations.
 
-## Alternative documentate
-- *`wl-copy` + `Ctrl+V`:* istantaneo su testi lunghi ma sovrascrive la clipboard e richiede `Ctrl+Shift+V` nei terminali.
-- *`wl-copy` + `Ctrl+V` con restore clipboard:* piu' complesso e resta il caso speciale del terminale.
+## Documented alternatives
+- *`wl-copy` + `Ctrl+V`:* instant on long texts but overwrites the clipboard and requires `Ctrl+Shift+V` in terminals.
+- *`wl-copy` + `Ctrl+V` with clipboard restore:* more complex, and the terminal special case remains.
