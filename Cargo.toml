@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 description = "Local multilingual voice dictation (IT/EN/ES/PT) for Linux (Wayland/X11 + PipeWire, 0 MB VRAM)"
 
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
 [features]
 default = ["tinyasr"]
 tinyasr = ["dep:tinyasr"]

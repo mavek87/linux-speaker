@@ -34,14 +34,13 @@ pub fn compute_rms(samples: &[i16]) -> f32 {
     if samples.is_empty() {
         return 0.0;
     }
-    let sum_sq: f64 = samples
+    // Integer sum of squares (max: 32768^2 * n fits in u64 for any realistic frame).
+    let sum_sq: u64 = samples
         .iter()
-        .map(|&s| {
-            let norm = (s as f64) / 32768.0;
-            norm * norm
-        })
+        .map(|&s| (s as i32 * s as i32) as u64)
         .sum();
-    (sum_sq / (samples.len() as f64)).sqrt() as f32
+    let mean_sq = sum_sq as f64 / samples.len() as f64;
+    (mean_sq.sqrt() / 32768.0) as f32
 }
 
 /// Converts a duration in milliseconds to a number of frames (rounded up).
