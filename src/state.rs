@@ -1,15 +1,15 @@
 //! Macchina a stati pura dell'applicazione.
 //!
 //! Nessuna integrazione OS: solo regole di transizione testabili.
-//! Vedi MVP_SPEC.md sezione 3.
+//! Vedi `docs/adr/` e `src/main.rs`.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppState {
     /// Microfono spento, in attesa di toggle (hotkey o menu tray).
     Idle,
-    /// pw-record attivo sul file WAV temporaneo.
+    /// `pw-record` attivo (batch o streaming `AutoFlush`).
     Recording,
-    /// parakeet-cli in esecuzione in thread dedicato; toggle extra ignorati.
+    /// Trascrizione in esecuzione (`TinyASR`/`tinylid` o `parakeet-cli`); toggle extra ignorati.
     Transcribing,
 }
 
@@ -21,14 +21,16 @@ pub enum AppEvent {
     SegmentTranscribed(Result<Option<String>, String>),
     /// Esito della trascrizione in background (testo o messaggio d'errore), o fine coda AutoFlush.
     TranscriptionFinished(Result<String, String>),
-    /// Selezione lingua a caldo dal menu tray (`"auto"`, `"it"`, `"en"`, `"es"`).
+    /// Errore o fine inattesa della registrazione: riporta direttamente `Recording -> Idle`.
+    SessionAborted,
+    /// Selezione lingua a caldo dal menu tray (`"auto"`, `"it"`, `"en"`, `"es"`, `"pt"`).
     LanguageSelected(String),
     /// Richiesta di chiusura (menu tray, SIGINT/SIGTERM).
     QuitRequested,
 }
 
 /// Controller di transizione: applica le regole della macchina a stati.
-/// Gli effetti collaterali (pw-record, parakeet-cli, inserimento testo)
+/// Gli effetti collaterali (`pw-record`, STT, inserimento testo)
 /// restano fuori e vengono gestiti dall'orchestratore nel main.
 #[derive(Debug, Clone)]
 pub struct StateMachine {
@@ -64,6 +66,10 @@ impl StateMachine {
             (AppState::Recording | AppState::Transcribing, AppEvent::SegmentTranscribed(_)) => {}
             // Fine trascrizione (Ok o Err) -> sempre Idle.
             (AppState::Transcribing, AppEvent::TranscriptionFinished(_)) => {
+                self.state = AppState::Idle;
+            }
+            // Errore/abort durante la registrazione -> rientra direttamente in Idle.
+            (AppState::Recording, AppEvent::SessionAborted) => {
                 self.state = AppState::Idle;
             }
             // Quit da qualsiasi stato -> Idle (l'orchestratore poi esce).
@@ -188,6 +194,33 @@ mod tests {
         assert_eq!(
             sm.handle(AppEvent::TranscriptionFinished(Ok(String::new()))),
             AppState::Idle
+        );
+    }
+
+    #[test]
+    fn session_aborted_torna_idle_solo_da_recording() {
+        let mut sm = StateMachine::new();
+        assert_eq!(sm.handle(AppEvent::SessionAborted), AppState::Idle);
+        sm.handle(AppEvent::ToggleRequested);
+        assert_eq!(sm.state, AppState::Recording);
+        assert_eq!(sm.handle(AppEvent::SessionAborted), AppState::Idle);
+        sm.handle(AppEvent::ToggleRequested);
+        sm.handle(AppEvent::ToggleRequested);
+        assert_eq!(sm.state, AppState::Transcribing);
+        assert_eq!(sm.handle(AppEvent::SessionAborted), AppState::Transcribing);
+    }
+
+    #[test]
+    fn language_selected_non_cambia_stato() {
+        let mut sm = StateMachine::new();
+        assert_eq!(
+            sm.handle(AppEvent::LanguageSelected("it".into())),
+            AppState::Idle
+        );
+        sm.handle(AppEvent::ToggleRequested);
+        assert_eq!(
+            sm.handle(AppEvent::LanguageSelected("pt".into())),
+            AppState::Recording
         );
     }
 }

@@ -1,8 +1,9 @@
-//! linux-speaker: orchestratore principale (Task 07).
+//! linux-speaker: orchestratore principale.
 //!
 //! Collega lock singola istanza, listener hotkey (`evdev`), tray icon (`ksni`),
-//! registrazione audio (`pw-record`), trascrizione in background (`parakeet-cli`),
-//! inserimento testo (`dotoolc`) e shutdown pulito su `SIGINT`/`SIGTERM`.
+//! registrazione audio (`pw-record`), trascrizione (`TinyASR`/`tinylid` o
+//! fallback `parakeet-cli`), inserimento testo (`dotoolc`/`ydotool`) e
+//! shutdown pulito su `SIGINT`/`SIGTERM`.
 
 mod audio;
 mod config;
@@ -122,9 +123,13 @@ fn remove_temp_wav(path: &Path) {
     }
 }
 
+fn session_wav_prefix(pid: u32) -> String {
+    format!("linux-speaker-seg-{pid}-")
+}
+
 /// Rimuove eventuali file WAV temporanei di segmento residui di questo processo.
 fn cleanup_session_wavs(pid: u32) {
-    let prefix = format!("linux-speaker-seg-{pid}-");
+    let prefix = session_wav_prefix(pid);
     let Ok(entries) = fs::read_dir(std::env::temp_dir()) else {
         return;
     };
@@ -140,7 +145,7 @@ fn cleanup_session_wavs(pid: u32) {
 
 /// Costruisce il percorso del WAV temporaneo per un singolo segmento AutoFlush.
 fn segment_wav_path(pid: u32, session_id: u64, seq: u64) -> PathBuf {
-    std::env::temp_dir().join(format!("linux-speaker-seg-{pid}-{session_id}-{seq}.wav"))
+    std::env::temp_dir().join(format!("{}{session_id}-{seq}.wav", session_wav_prefix(pid)))
 }
 
 /// Scrive un segmento PCM16 su WAV temporaneo e lo accoda nella FIFO (non bloccante).
@@ -285,7 +290,7 @@ impl AutoFlushSession {
         let capture_abort = Arc::clone(&abort_flag);
         let pid = std::process::id();
 
-        let capture_handle = thread::Builder::new()
+        let capture_handle = match thread::Builder::new()
             .name("linux-speaker-vad".to_string())
             .spawn(move || {
                 let mut vad = VadSegmenter::new(vad_cfg, sample_rate);
@@ -343,12 +348,15 @@ impl AutoFlushSession {
                 if let Err(err) = recorder.stop() {
                     eprintln!("[vad] arresto recorder streaming fallito: {err}");
                 }
-            })
-            .map_err(|e| {
+            }) {
+            Ok(handle) => handle,
+            Err(e) => {
                 abort_flag.store(true, Ordering::SeqCst);
                 let _ = audio_stop.stop();
-                format!("impossibile avviare il thread capture/VAD: {e}")
-            })?;
+                let _ = worker_handle.join();
+                return Err(format!("impossibile avviare il thread capture/VAD: {e}"));
+            }
+        };
 
         Ok(Self {
             abort_flag,
@@ -524,45 +532,198 @@ fn build_inserter(cfg: &Config) -> Result<(Box<dyn TextInserter>, &'static str),
     Ok((inserter, kind))
 }
 
+struct AppContext<'a> {
+    cfg: &'a config::Config,
+    config_path: Option<&'a Path>,
+    transcriber: &'a Arc<dyn Transcriber>,
+    inserter: &'a dyn TextInserter,
+    tx: &'a mpsc::Sender<AppEvent>,
+    tray_handle: &'a Option<tray::TrayHandle>,
+    sm: &'a mut StateMachine,
+    recorder: &'a mut AudioRecorder,
+    active_session: &'a mut Option<AutoFlushSession>,
+    session_counter: &'a mut u64,
+    current_lang: &'a mut String,
+}
+
+fn handle_toggle(ctx: &mut AppContext<'_>) {
+    match ctx.sm.state {
+        AppState::Idle => match ctx.cfg.mode {
+            DictationMode::AutoFlush => {
+                *ctx.session_counter += 1;
+                let id = *ctx.session_counter;
+                match AutoFlushSession::start(ctx.cfg, id, Arc::clone(ctx.transcriber), ctx.tx.clone())
+                {
+                    Ok(session) => {
+                        *ctx.active_session = Some(session);
+                        transition(
+                            ctx.sm,
+                            ctx.tray_handle,
+                            AppEvent::ToggleRequested,
+                            &format!("sessione AutoFlush #{id} avviata"),
+                        );
+                    }
+                    Err(err) => eprintln!("[main] avvio sessione AutoFlush fallito: {err}"),
+                }
+            }
+            DictationMode::Batch => match ctx.recorder.start() {
+                Ok(()) => {
+                    transition(
+                        ctx.sm,
+                        ctx.tray_handle,
+                        AppEvent::ToggleRequested,
+                        "registrazione batch avviata",
+                    );
+                }
+                Err(err) => eprintln!("[main] avvio registrazione fallito: {err}"),
+            },
+        },
+        AppState::Recording => {
+            if let Some(session) = ctx.active_session.as_ref() {
+                session.request_stop();
+                transition(
+                    ctx.sm,
+                    ctx.tray_handle,
+                    AppEvent::ToggleRequested,
+                    "chiusura capture AutoFlush, svuotamento coda FIFO",
+                );
+                return;
+            }
+            match ctx.recorder.stop() {
+                Ok(wav_path) => {
+                    transition(
+                        ctx.sm,
+                        ctx.tray_handle,
+                        AppEvent::ToggleRequested,
+                        &format!("avvio trascrizione di {}", wav_path.display()),
+                    );
+                    spawn_transcription_worker(
+                        Arc::clone(ctx.transcriber),
+                        wav_path,
+                        ctx.tx.clone(),
+                    );
+                }
+                Err(err) => {
+                    eprintln!("[main] arresto registrazione/validazione WAV fallito: {err}");
+                    remove_temp_wav(&ctx.cfg.audio_tmp_path);
+                    transition(
+                        ctx.sm,
+                        ctx.tray_handle,
+                        AppEvent::SessionAborted,
+                        "ripristino dopo errore registrazione",
+                    );
+                }
+            }
+        }
+        AppState::Transcribing => {
+            let _ = ctx.sm.handle(AppEvent::ToggleRequested);
+            eprintln!("[main] toggle ignorato durante la trascrizione");
+        }
+    }
+}
+
+fn handle_segment_event(ctx: &mut AppContext<'_>, result: Result<Option<String>, String>) {
+    if matches!(ctx.sm.state, AppState::Recording | AppState::Transcribing) {
+        let _ = ctx.sm.handle(AppEvent::SegmentTranscribed(Ok(None)));
+        handle_segment_transcribed(result, ctx.inserter);
+    } else {
+        eprintln!(
+            "[main] SegmentTranscribed ignorato nello stato {:?}",
+            ctx.sm.state
+        );
+    }
+}
+
+fn handle_transcription_finished(ctx: &mut AppContext<'_>, result: Result<String, String>) {
+    if ctx.active_session.is_some() {
+        let aborted = ctx.sm.state == AppState::Recording;
+        if let Some(mut session) = ctx.active_session.take() {
+            session.join_all();
+        }
+        if aborted {
+            eprintln!("[main] stream AutoFlush terminato inattesamente durante Recording");
+            transition(
+                ctx.sm,
+                ctx.tray_handle,
+                AppEvent::SessionAborted,
+                "ripristino dopo fine inattesa stream AutoFlush",
+            );
+        } else {
+            transition(
+                ctx.sm,
+                ctx.tray_handle,
+                AppEvent::TranscriptionFinished(Ok(String::new())),
+                "coda AutoFlush svuotata",
+            );
+        }
+        return;
+    }
+
+    if ctx.sm.state != AppState::Transcribing {
+        eprintln!(
+            "[main] TranscriptionFinished ignorato nello stato {:?}",
+            ctx.sm.state
+        );
+        return;
+    }
+    handle_transcription_result(result, ctx.inserter, &ctx.cfg.audio_tmp_path);
+    transition(
+        ctx.sm,
+        ctx.tray_handle,
+        AppEvent::TranscriptionFinished(Ok(String::new())),
+        "",
+    );
+}
+
+fn handle_language_selected(ctx: &mut AppContext<'_>, lang: String) {
+    match ctx.transcriber.set_language(&lang) {
+        Ok(()) => {
+            *ctx.current_lang = lang.clone();
+            eprintln!("[main] lingua aggiornata a '{lang}'");
+            if let Err(err) = config::save_tinyasr_lang(ctx.config_path, &lang) {
+                eprintln!("[main] salvataggio tinyasr_lang fallito: {err}");
+            }
+            if let Some(handle) = ctx.tray_handle {
+                handle.update_language(&lang);
+            }
+        }
+        Err(err) => {
+            eprintln!("[main] cambio lingua '{lang}' fallito: {err}");
+            if let Some(handle) = ctx.tray_handle {
+                handle.update_language(ctx.current_lang);
+            }
+        }
+    }
+}
+
 fn run() -> Result<(), String> {
     let _lock = InstanceLock::acquire(Path::new(LOCK_FILE_PATH))?;
 
-    let cfg = config::load_config(config::default_config_path().as_deref());
+    let config_path = config::default_config_path();
+    let cfg = config::load_config(config_path.as_deref());
     let transcriber = build_transcriber(&cfg)?;
     let (inserter, inserter_name) = build_inserter(&cfg)?;
     eprintln!(
         "[main] linux-speaker avviato: backend={:?}, inserter={inserter_name}, mode={:?}, hotkey evdev={}, threads={}, silence_flush_ms={}",
-        cfg.stt_backend,
-        cfg.mode,
-        cfg.hotkey_code,
-        cfg.threads,
-        cfg.vad.silence_flush_ms
+        cfg.stt_backend, cfg.mode, cfg.hotkey_code, cfg.threads, cfg.vad.silence_flush_ms
     );
 
     let (tx, rx) = mpsc::channel::<AppEvent>();
     let stop_flag = Arc::new(AtomicBool::new(false));
-
     let signal_handle = spawn_signal_watcher(tx.clone(), Arc::clone(&stop_flag))?;
 
-    let hotkey_handle = match hotkey::spawn_hotkey_listener(
-        cfg.hotkey_code,
-        tx.clone(),
-        Arc::clone(&stop_flag),
-    ) {
-        Ok(handle) => Some(handle),
-        Err(err) => {
-            eprintln!("[main] avviso hotkey listener non attivo: {err}");
-            None
-        }
-    };
+    let hotkey_handle =
+        match hotkey::spawn_hotkey_listener(cfg.hotkey_code, tx.clone(), Arc::clone(&stop_flag)) {
+            Ok(handle) => Some(handle),
+            Err(err) => {
+                eprintln!("[main] avviso hotkey listener non attivo: {err}");
+                None
+            }
+        };
 
     let mut current_lang = cfg.tinyasr_lang.clone();
     let lang_menu_enabled = cfg!(feature = "tinyasr") && cfg.stt_backend == SttBackend::TinyAsr;
-    let tray_handle = match tray::spawn_tray(
-        tx.clone(),
-        current_lang.clone(),
-        lang_menu_enabled,
-    ) {
+    let tray_handle = match tray::spawn_tray(tx.clone(), current_lang.clone(), lang_menu_enabled) {
         Ok(handle) => Some(handle),
         Err(err) => {
             eprintln!("[main] avviso tray icon non attiva: {err}");
@@ -585,161 +746,37 @@ fn run() -> Result<(), String> {
 
     sync_tray_state(&tray_handle, sm.state);
 
-    while let Ok(event) = rx.recv() {
-        match event {
-            AppEvent::ToggleRequested => match sm.state {
-                AppState::Idle => match cfg.mode {
-                    DictationMode::AutoFlush => {
-                        session_counter += 1;
-                        match AutoFlushSession::start(
-                            &cfg,
-                            session_counter,
-                            Arc::clone(&transcriber),
-                            tx.clone(),
-                        ) {
-                            Ok(session) => {
-                                active_session = Some(session);
-                                transition(
-                                    &mut sm,
-                                    &tray_handle,
-                                    AppEvent::ToggleRequested,
-                                    &format!("sessione AutoFlush #{session_counter} avviata"),
-                                );
-                            }
-                            Err(err) => {
-                                eprintln!("[main] avvio sessione AutoFlush fallito: {err}");
-                            }
-                        }
-                    }
-                    DictationMode::Batch => match recorder.start() {
-                        Ok(()) => {
-                            transition(
-                                &mut sm,
-                                &tray_handle,
-                                AppEvent::ToggleRequested,
-                                "registrazione batch avviata",
-                            );
-                        }
-                        Err(err) => {
-                            eprintln!("[main] avvio registrazione fallito: {err}");
-                        }
-                    },
-                },
-                AppState::Recording => {
-                    if let Some(session) = active_session.as_ref() {
-                        session.request_stop();
-                        transition(
-                            &mut sm,
-                            &tray_handle,
-                            AppEvent::ToggleRequested,
-                            "chiusura capture AutoFlush, svuotamento coda FIFO",
-                        );
-                    } else {
-                        match recorder.stop() {
-                            Ok(wav_path) => {
-                                transition(
-                                    &mut sm,
-                                    &tray_handle,
-                                    AppEvent::ToggleRequested,
-                                    &format!("avvio trascrizione di {}", wav_path.display()),
-                                );
-                                spawn_transcription_worker(
-                                    Arc::clone(&transcriber),
-                                    wav_path,
-                                    tx.clone(),
-                                );
-                            }
-                            Err(err) => {
-                                eprintln!(
-                                    "[main] arresto registrazione/validazione WAV fallito: {err}"
-                                );
-                                remove_temp_wav(&cfg.audio_tmp_path);
-                                sm.handle(AppEvent::ToggleRequested);
-                                transition(
-                                    &mut sm,
-                                    &tray_handle,
-                                    AppEvent::TranscriptionFinished(Err(err)),
-                                    "ripristino dopo errore registrazione",
-                                );
-                            }
-                        }
-                    }
+    {
+        let mut ctx = AppContext {
+            cfg: &cfg,
+            config_path: config_path.as_deref(),
+            transcriber: &transcriber,
+            inserter: &*inserter,
+            tx: &tx,
+            tray_handle: &tray_handle,
+            sm: &mut sm,
+            recorder: &mut recorder,
+            active_session: &mut active_session,
+            session_counter: &mut session_counter,
+            current_lang: &mut current_lang,
+        };
+
+        while let Ok(event) = rx.recv() {
+            match event {
+                AppEvent::ToggleRequested => handle_toggle(&mut ctx),
+                AppEvent::SegmentTranscribed(result) => handle_segment_event(&mut ctx, result),
+                AppEvent::TranscriptionFinished(result) => {
+                    handle_transcription_finished(&mut ctx, result)
                 }
-                AppState::Transcribing => {
-                    let _ = sm.handle(AppEvent::ToggleRequested);
-                    eprintln!("[main] toggle ignorato durante la trascrizione");
+                AppEvent::SessionAborted => {
+                    let _ = ctx.sm.handle(AppEvent::SessionAborted);
                 }
-            },
-            AppEvent::SegmentTranscribed(result) => {
-                if matches!(sm.state, AppState::Recording | AppState::Transcribing) {
-                    let _ = sm.handle(AppEvent::SegmentTranscribed(Ok(None)));
-                    handle_segment_transcribed(result, &*inserter);
-                } else {
-                    eprintln!(
-                        "[main] SegmentTranscribed ignorato nello stato {:?}",
-                        sm.state
-                    );
+                AppEvent::LanguageSelected(lang) => handle_language_selected(&mut ctx, lang),
+                AppEvent::QuitRequested => {
+                    eprintln!("[main] chiusura richiesta (stato corrente: {:?})", ctx.sm.state);
+                    let _ = ctx.sm.handle(AppEvent::QuitRequested);
+                    break;
                 }
-            }
-            AppEvent::TranscriptionFinished(result) => {
-                if active_session.is_some() {
-                    if sm.state == AppState::Recording {
-                        eprintln!("[main] stream AutoFlush terminato inattesamente durante Recording");
-                        let _ = sm.handle(AppEvent::ToggleRequested);
-                    }
-                    if let Some(mut session) = active_session.take() {
-                        session.join_all();
-                    }
-                    transition(
-                        &mut sm,
-                        &tray_handle,
-                        AppEvent::TranscriptionFinished(Ok(String::new())),
-                        "coda AutoFlush svuotata",
-                    );
-                } else {
-                    if sm.state != AppState::Transcribing {
-                        eprintln!(
-                            "[main] TranscriptionFinished ignorato nello stato {:?}",
-                            sm.state
-                        );
-                        continue;
-                    }
-                    handle_transcription_result(result, &*inserter, &cfg.audio_tmp_path);
-                    transition(
-                        &mut sm,
-                        &tray_handle,
-                        AppEvent::TranscriptionFinished(Ok(String::new())),
-                        "",
-                    );
-                }
-            }
-            AppEvent::LanguageSelected(lang) => {
-                match transcriber.set_language(&lang) {
-                    Ok(()) => {
-                        current_lang = lang.clone();
-                        eprintln!("[main] lingua aggiornata a '{lang}'");
-                        if let Err(err) = config::save_tinyasr_lang(
-                            config::default_config_path().as_deref(),
-                            &lang,
-                        ) {
-                            eprintln!("[main] salvataggio tinyasr_lang fallito: {err}");
-                        }
-                        if let Some(handle) = &tray_handle {
-                            handle.update_language(&lang);
-                        }
-                    }
-                    Err(err) => {
-                        eprintln!("[main] cambio lingua '{lang}' fallito: {err}");
-                        if let Some(handle) = &tray_handle {
-                            handle.update_language(&current_lang);
-                        }
-                    }
-                }
-            }
-            AppEvent::QuitRequested => {
-                eprintln!("[main] chiusura richiesta (stato corrente: {:?})", sm.state);
-                let _ = sm.handle(AppEvent::QuitRequested);
-                break;
             }
         }
     }
