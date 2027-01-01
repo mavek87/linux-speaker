@@ -1,0 +1,14 @@
+# Rust / Cargo
+/target/
+
+# File audio / lock / log temporanei
+*.wav
+*.lock
+*.log
+
+# Editor / OS
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
