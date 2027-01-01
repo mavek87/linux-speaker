@@ -241,7 +241,16 @@ impl Transcriber for TinyAsrTranscriber {
     }
 
     fn set_language(&self, lang: &str) -> Result<(), String> {
-        if lang.eq_ignore_ascii_case("auto") {
+        let normalized = lang.trim().to_ascii_lowercase();
+        let is_auto = normalized == "auto";
+        if !is_auto && !self.models.langs().iter().any(|l| l == &normalized) {
+            return Err(format!(
+                "lingua TinyASR '{lang}' non supportata (disponibili: auto, {})",
+                self.models.langs().join(", ")
+            ));
+        }
+
+        if is_auto {
             let mut guard = self
                 .lid
                 .lock()
@@ -254,7 +263,7 @@ impl Transcriber for TinyAsrTranscriber {
             .lang
             .write()
             .map_err(|_| "lock lingua corrotto".to_string())?;
-        *lang_guard = lang.to_string();
+        *lang_guard = normalized;
         Ok(())
     }
 }

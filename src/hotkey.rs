@@ -4,7 +4,7 @@
 //! riconoscimento pressione hotkey) dal glue OS/hardware (`/dev/input`, `sysfs`,
 //! `evdev::Device`).
 //!
-//! Vedi MVP_SPEC.md sezione 4 e tasks/05-keyboard-discovery-and-hotkey.md.
+//! Vedi `docs/adr/0004-dynamic-evdev-hotkey-and-tray.md`.
 
 use std::fs;
 use std::io;
@@ -24,6 +24,8 @@ const SYS_CLASS_INPUT_DIR: &str = "/sys/class/input";
 const EXCLUDED_DEVICE_PATTERNS: &[&str] = &["ydotool", "dotool", "uinput", "virtual"];
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const RESCAN_INTERVAL: Duration = Duration::from_secs(2);
+const RESCAN_BACKOFF_INTERVAL: Duration = Duration::from_secs(10);
+const RESCAN_BACKOFF_AFTER_MISSES: u32 = 5;
 
 /// Tastiera fisica aperta e pronta alla lettura non bloccante degli eventi evdev.
 pub struct KeyboardDevice {
@@ -82,12 +84,13 @@ fn read_sysfs_device_name(event_name: &str) -> Option<String> {
 /// Non hardcoda mai `/dev/input/eventX`: legge il nome da sysfs, esclude i device virtuali
 /// e verifica il supporto `EV_KEY` tramite `evdev`.
 pub fn discover_keyboards(hotkey_code: u16) -> Result<Vec<KeyboardDevice>, String> {
-    discover_keyboards_excluding(hotkey_code, &[])
+    discover_keyboards_excluding(hotkey_code, &[], true)
 }
 
 fn discover_keyboards_excluding(
     hotkey_code: u16,
     existing_paths: &[PathBuf],
+    log_open_errors: bool,
 ) -> Result<Vec<KeyboardDevice>, String> {
     let entries = fs::read_dir(DEV_INPUT_DIR)
         .map_err(|e| format!("Impossibile leggere {DEV_INPUT_DIR}: {e}"))?;
@@ -119,7 +122,7 @@ fn discover_keyboards_excluding(
         }
         let name = read_sysfs_device_name(&event_name).unwrap_or_default();
         if !name.is_empty() && is_excluded_device_name(&name) {
-            if existing_paths.is_empty() {
+            if log_open_errors {
                 eprintln!("[hotkey] escluso device virtuale: {} ({name})", path.display());
             }
             continue;
@@ -128,11 +131,13 @@ fn discover_keyboards_excluding(
         let device = match Device::open(&path) {
             Ok(dev) => dev,
             Err(e) => {
-                eprintln!(
-                    "[hotkey] impossibile aprire {} ({}): {e}",
-                    path.display(),
-                    display_device_name(&name)
-                );
+                if log_open_errors {
+                    eprintln!(
+                        "[hotkey] impossibile aprire {} ({}): {e}",
+                        path.display(),
+                        display_device_name(&name)
+                    );
+                }
                 continue;
             }
         };
@@ -202,6 +207,7 @@ pub fn spawn_hotkey_listener(
             let mut disconnected = Vec::new();
             let mut needs_rescan = false;
             let mut last_rescan = Instant::now();
+            let mut rescan_misses: u32 = 0;
 
             while !stop_flag.load(Ordering::Relaxed) {
                 disconnected.clear();
@@ -238,17 +244,28 @@ pub fn spawn_hotkey_listener(
                     last_rescan = Instant::now();
                 }
 
-                // Riscansiona solo dopo una disconnessione (zero polling a regime).
-                if needs_rescan && last_rescan.elapsed() >= RESCAN_INTERVAL {
+                // Riscansiona /dev/input solo dopo una disconnessione; a regime resta
+                // solo il polling non bloccante ogni POLL_INTERVAL sui device aperti.
+                let rescan_wait = if rescan_misses >= RESCAN_BACKOFF_AFTER_MISSES {
+                    RESCAN_BACKOFF_INTERVAL
+                } else {
+                    RESCAN_INTERVAL
+                };
+                if needs_rescan && last_rescan.elapsed() >= rescan_wait {
                     last_rescan = Instant::now();
                     let open_paths: Vec<PathBuf> = keyboards.iter().map(|kb| kb.path.clone()).collect();
-                    if let Ok(found) = discover_keyboards_excluding(hotkey_code, &open_paths) {
+                    if let Ok(found) = discover_keyboards_excluding(hotkey_code, &open_paths, false) {
                         if !found.is_empty() {
                             keyboards.extend(found);
+                            rescan_misses = 0;
                             if keyboards.len() >= expected_keyboards {
                                 needs_rescan = false;
                             }
+                        } else {
+                            rescan_misses = rescan_misses.saturating_add(1);
                         }
+                    } else {
+                        rescan_misses = rescan_misses.saturating_add(1);
                     }
                 }
 

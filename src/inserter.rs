@@ -46,21 +46,40 @@ pub fn build_ydotool_type_args(text: &str) -> Vec<String> {
     vec!["type".to_string(), "--".to_string(), format!("{cleaned} ")]
 }
 
-/// Verifica se un binario e' disponibile come file esplicito o nel `PATH`.
+/// Verifica se un path punta a un file regolare eseguibile (su Unix).
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Verifica se un binario e' disponibile come file eseguibile esplicito o nel `PATH`.
 pub fn is_binary_available(bin: &Path) -> bool {
     if bin.as_os_str().is_empty() {
         return false;
     }
 
     if bin.is_absolute() || bin.components().count() > 1 {
-        return bin.is_file();
+        return is_executable_file(bin);
     }
 
     let Some(path_var) = std::env::var_os("PATH") else {
         return false;
     };
 
-    std::env::split_paths(&path_var).any(|dir| dir.join(bin).is_file())
+    std::env::split_paths(&path_var).any(|dir| is_executable_file(&dir.join(bin)))
 }
 
 /// Rileva il backend preferito disponibile: prima `"dotool"`, poi `"ydotool"`.
@@ -277,6 +296,14 @@ mod tests {
             std::process::id()
         ));
         std::fs::write(&temp_path, b"").expect("creazione file temporaneo");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let not_exec = is_binary_available(&temp_path);
+            assert!(!not_exec);
+            std::fs::set_permissions(&temp_path, std::fs::Permissions::from_mode(0o755))
+                .expect("impostazione permessi eseguibili");
+        }
         let exists = is_binary_available(&temp_path);
         let _ = std::fs::remove_file(&temp_path);
 
@@ -295,6 +322,15 @@ mod tests {
 
         std::fs::write(&dotool_tmp, b"").expect("creazione dotool temporaneo");
         std::fs::write(&ydotool_tmp, b"").expect("creazione ydotool temporaneo");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let perms = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(&dotool_tmp, perms.clone())
+                .expect("permessi dotool temporaneo");
+            std::fs::set_permissions(&ydotool_tmp, perms)
+                .expect("permessi ydotool temporaneo");
+        }
 
         let both = detect_inserter_kind(&dotool_tmp, &ydotool_tmp);
         let only_ydotool = detect_inserter_kind(missing, &ydotool_tmp);
