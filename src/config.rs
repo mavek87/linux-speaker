@@ -228,10 +228,11 @@ pub fn load_config(path: Option<&Path>) -> Config {
     cfg
 }
 
-/// Updates (or adds if missing) a string key `key = "value"`
-/// preserving comments, order and all other lines of the TOML file.
-pub fn set_config_key_in_toml(content: &str, key: &str, value: &str) -> String {
-    let replacement = format!("{key} = \"{value}\"");
+/// Updates (or adds if missing) the key `key` with the raw TOML value
+/// `raw_value` (written verbatim, without extra quotes), preserving
+/// comments, order and all other lines of the TOML file.
+pub fn set_config_raw_in_toml(content: &str, key: &str, raw_value: &str) -> String {
+    let replacement = format!("{key} = {raw_value}");
     let mut updated = false;
     let mut lines: Vec<String> = Vec::new();
 
@@ -268,8 +269,15 @@ pub fn set_config_key_in_toml(content: &str, key: &str, value: &str) -> String {
     out
 }
 
-/// Saves `tinyasr_lang` to the configuration file without altering other settings.
-pub fn save_tinyasr_lang(path: Option<&Path>, lang: &str) -> Result<(), String> {
+/// Updates (or adds if missing) a string key `key = "value"`
+/// preserving comments, order and all other lines of the TOML file.
+pub fn set_config_key_in_toml(content: &str, key: &str, value: &str) -> String {
+    set_config_raw_in_toml(content, key, &format!("\"{value}\""))
+}
+
+/// Persists a raw TOML value (string, integer, float, ...) to the
+/// configuration file without altering other settings.
+pub fn save_config_raw(path: Option<&Path>, key: &str, raw_value: &str) -> Result<(), String> {
     let resolved = match path {
         Some(p) => p.to_path_buf(),
         None => default_config_path()
@@ -293,9 +301,14 @@ pub fn save_tinyasr_lang(path: Option<&Path>, lang: &str) -> Result<(), String> 
             )
         })?;
     }
-    let updated = set_config_key_in_toml(&existing, "tinyasr_lang", lang);
+    let updated = set_config_raw_in_toml(&existing, key, raw_value);
     std::fs::write(&resolved, updated)
         .map_err(|e| format!("failed to write {}: {e}", resolved.display()))
+}
+
+/// Saves `tinyasr_lang` to the configuration file without altering other settings.
+pub fn save_tinyasr_lang(path: Option<&Path>, lang: &str) -> Result<(), String> {
+    save_config_raw(path, "tinyasr_lang", &format!("\"{lang}\""))
 }
 
 /// Removes the inline comment `# ...` from a line, respecting quotes.
@@ -915,5 +928,44 @@ dotool_client_bin = "~/bin/dotoolc"
         let input = "stt_backend = \"tinyasr\"\n";
         let out = set_config_key_in_toml(input, "tinyasr_lang", "es");
         assert_eq!(out, "stt_backend = \"tinyasr\"\ntinyasr_lang = \"es\"\n");
+    }
+
+    #[test]
+    fn set_config_raw_in_toml_updates_int_and_float() {
+        let input = "# vad settings\nsilence_flush_ms = 600\nmin_speech_rms = 0.006\nmode = \"live\"\n";
+        let out = set_config_raw_in_toml(input, "silence_flush_ms", "900");
+        assert_eq!(
+            out,
+            "# vad settings\nsilence_flush_ms = 900\nmin_speech_rms = 0.006\nmode = \"live\"\n"
+        );
+        let out2 = set_config_raw_in_toml(&out, "min_speech_rms", "0.010");
+        assert_eq!(
+            out2,
+            "# vad settings\nsilence_flush_ms = 900\nmin_speech_rms = 0.010\nmode = \"live\"\n"
+        );
+    }
+
+    #[test]
+    fn set_config_raw_in_toml_inserts_missing_key_before_section() {
+        let input = "stt_backend = \"tinyasr\"\n\n[vad]\nmin_speech_rms = 0.006\n";
+        let out = set_config_raw_in_toml(input, "silence_flush_ms", "600");
+        assert_eq!(
+            out,
+            "stt_backend = \"tinyasr\"\n\nsilence_flush_ms = 600\n[vad]\nmin_speech_rms = 0.006\n"
+        );
+    }
+
+    #[test]
+    fn save_config_raw_creates_dirs_and_writes_temp_file() {
+        let tmp = std::env::temp_dir().join("linux-speaker-p1-config-test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        let path = tmp.join("nested").join("config.toml");
+        save_config_raw(Some(&path), "silence_flush_ms", "600").expect("save_config_raw failed");
+        let content = std::fs::read_to_string(&path).expect("read temp config failed");
+        assert_eq!(content, "silence_flush_ms = 600\n");
+        save_config_raw(Some(&path), "mode", "\"batch\"").expect("save_config_raw failed");
+        let content2 = std::fs::read_to_string(&path).expect("read temp config failed");
+        assert_eq!(content2, "silence_flush_ms = 600\nmode = \"batch\"\n");
+        std::fs::remove_dir_all(&tmp).expect("cleanup temp dir failed");
     }
 }
