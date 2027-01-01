@@ -172,11 +172,97 @@ pub fn language_menu_label_and_index(current_lang: &str) -> (&'static str, usize
     (LANGUAGE_OPTIONS[idx].1, idx)
 }
 
+/// Recording mode options exposed in the "Mode" tray submenu.
+pub const MODE_OPTIONS: &[(&str, &str)] = &[("auto_flush", "AutoFlush"), ("batch", "Batch")];
+
+/// Silence flush pause threshold options exposed in the tray submenu.
+pub const SILENCE_FLUSH_OPTIONS: &[(u32, &str)] = &[
+    (400, "400 ms"),
+    (600, "600 ms"),
+    (900, "900 ms"),
+    (1200, "1200 ms"),
+    (1500, "1500 ms"),
+];
+
+/// Minimum speech RMS options exposed in the "Mic sensitivity" tray submenu.
+pub const MIN_SPEECH_RMS_OPTIONS: &[(f32, &str)] = &[
+    (0.004, "0.004 (very sensitive)"),
+    (0.006, "0.006 (sensitive)"),
+    (0.010, "0.010 (balanced)"),
+    (0.015, "0.015 (noisy)"),
+    (0.025, "0.025 (very noisy)"),
+];
+
+/// Returns label and selected index for the "Mode" submenu.
+pub fn mode_menu_label_and_index(current_mode: &str) -> (&'static str, usize) {
+    let idx = MODE_OPTIONS
+        .iter()
+        .position(|(mode, _)| mode.eq_ignore_ascii_case(current_mode))
+        .unwrap_or(0);
+    (MODE_OPTIONS[idx].1, idx)
+}
+
+/// Returns label and selected index for the "Pause threshold" submenu.
+///
+/// Falls back to the nearest available option by absolute distance.
+pub fn silence_flush_menu_label_and_index(current_ms: u32) -> (&'static str, usize) {
+    let idx = SILENCE_FLUSH_OPTIONS
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, (ms, _))| ms.abs_diff(current_ms))
+        .map(|(idx, _)| idx)
+        .unwrap_or(0);
+    (SILENCE_FLUSH_OPTIONS[idx].1, idx)
+}
+
+/// Returns label and selected index for the "Mic sensitivity" submenu.
+///
+/// Falls back to the nearest available option by absolute distance.
+pub fn min_speech_rms_menu_label_and_index(current_rms: f32) -> (&'static str, usize) {
+    let idx = MIN_SPEECH_RMS_OPTIONS
+        .iter()
+        .enumerate()
+        .min_by(|(_, (a, _)), (_, (b, _))| {
+            (a - current_rms)
+                .abs()
+                .partial_cmp(&(b - current_rms).abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .map(|(idx, _)| idx)
+        .unwrap_or(0);
+    (MIN_SPEECH_RMS_OPTIONS[idx].1, idx)
+}
+
+/// Initial settings used when spawning the tray icon.
+#[derive(Debug, Clone)]
+pub struct TraySettings {
+    pub initial_lang: String,
+    pub lang_menu_enabled: bool,
+    pub initial_mode: String,
+    pub initial_silence_flush_ms: u32,
+    pub initial_min_speech_rms: f32,
+}
+
+impl Default for TraySettings {
+    fn default() -> Self {
+        Self {
+            initial_lang: "auto".to_string(),
+            lang_menu_enabled: false,
+            initial_mode: "auto_flush".to_string(),
+            initial_silence_flush_ms: 900,
+            initial_min_speech_rms: 0.012,
+        }
+    }
+}
+
 /// `ksni::Tray` implementation for `linux-speaker`.
 pub struct SpeakerTray {
     state: AppState,
     current_lang: String,
     lang_menu_enabled: bool,
+    current_mode: String,
+    current_silence_flush_ms: u32,
+    current_min_speech_rms: f32,
     refresh_nonce: u8,
     tx: mpsc::Sender<AppEvent>,
 }
@@ -187,6 +273,9 @@ impl SpeakerTray {
             state: AppState::Idle,
             current_lang: "auto".to_string(),
             lang_menu_enabled: false,
+            current_mode: "auto_flush".to_string(),
+            current_silence_flush_ms: 900,
+            current_min_speech_rms: 0.012,
             refresh_nonce: 0,
             tx,
         }
@@ -285,6 +374,91 @@ impl ksni::Tray for SpeakerTray {
         }
 
         items.push(MenuItem::Separator);
+
+        let (mode_label, mode_selected) = mode_menu_label_and_index(&self.current_mode);
+        let mode_options: Vec<RadioItem> = MODE_OPTIONS
+            .iter()
+            .map(|(_, label)| RadioItem {
+                label: (*label).to_string(),
+                ..Default::default()
+            })
+            .collect();
+        items.push(
+            Submenu {
+                label: format!("Mode: {mode_label}"),
+                submenu: vec![RadioGroup {
+                    selected: mode_selected,
+                    select: Box::new(|this: &mut Self, idx, _| {
+                        if let Some((mode, _)) = MODE_OPTIONS.get(idx) {
+                            this.current_mode = (*mode).to_string();
+                            // TODO(wire): send_event(&this.tx, ...)
+                        }
+                    }),
+                    options: mode_options,
+                }
+                .into()],
+                ..Default::default()
+            }
+            .into(),
+        );
+
+        let (pause_label, pause_selected) =
+            silence_flush_menu_label_and_index(self.current_silence_flush_ms);
+        let pause_options: Vec<RadioItem> = SILENCE_FLUSH_OPTIONS
+            .iter()
+            .map(|(_, label)| RadioItem {
+                label: (*label).to_string(),
+                ..Default::default()
+            })
+            .collect();
+        items.push(
+            Submenu {
+                label: format!("Pause threshold: {pause_label}"),
+                submenu: vec![RadioGroup {
+                    selected: pause_selected,
+                    select: Box::new(|this: &mut Self, idx, _| {
+                        if let Some((ms, _)) = SILENCE_FLUSH_OPTIONS.get(idx) {
+                            this.current_silence_flush_ms = *ms;
+                            // TODO(wire): send_event(&this.tx, ...)
+                        }
+                    }),
+                    options: pause_options,
+                }
+                .into()],
+                ..Default::default()
+            }
+            .into(),
+        );
+
+        let (rms_label, rms_selected) =
+            min_speech_rms_menu_label_and_index(self.current_min_speech_rms);
+        let rms_options: Vec<RadioItem> = MIN_SPEECH_RMS_OPTIONS
+            .iter()
+            .map(|(_, label)| RadioItem {
+                label: (*label).to_string(),
+                ..Default::default()
+            })
+            .collect();
+        items.push(
+            Submenu {
+                label: format!("Mic sensitivity: {rms_label}"),
+                submenu: vec![RadioGroup {
+                    selected: rms_selected,
+                    select: Box::new(|this: &mut Self, idx, _| {
+                        if let Some((rms, _)) = MIN_SPEECH_RMS_OPTIONS.get(idx) {
+                            this.current_min_speech_rms = *rms;
+                            // TODO(wire): send_event(&this.tx, ...)
+                        }
+                    }),
+                    options: rms_options,
+                }
+                .into()],
+                ..Default::default()
+            }
+            .into(),
+        );
+
+        items.push(MenuItem::Separator);
         items.push(
             StandardItem {
                 label: "Quit".to_string(),
@@ -360,6 +534,28 @@ impl TrayHandle {
         });
     }
 
+    /// Updates the recording mode selected in the tray submenu.
+    pub fn update_mode(&self, mode: &str) {
+        let mode = mode.to_string();
+        let _ = self.handle.update(|tray| {
+            tray.current_mode = mode;
+        });
+    }
+
+    /// Updates the pause threshold selected in the tray submenu.
+    pub fn update_silence_flush_ms(&self, ms: u32) {
+        let _ = self.handle.update(|tray| {
+            tray.current_silence_flush_ms = ms;
+        });
+    }
+
+    /// Updates the mic sensitivity selected in the tray submenu.
+    pub fn update_min_speech_rms(&self, rms: f32) {
+        let _ = self.handle.update(|tray| {
+            tray.current_min_speech_rms = rms;
+        });
+    }
+
     /// Cleanly stops the background tray service.
     pub fn shutdown(&self) {
         if !self.handle.is_stopped() {
@@ -377,9 +573,25 @@ pub fn spawn_tray(
     initial_lang: String,
     lang_menu_enabled: bool,
 ) -> Result<TrayHandle, String> {
+    let settings = TraySettings {
+        initial_lang,
+        lang_menu_enabled,
+        ..Default::default()
+    };
+    spawn_tray_with_settings(tx, settings)
+}
+
+/// Starts the `StatusNotifierItem` tray service using explicit initial settings.
+pub fn spawn_tray_with_settings(
+    tx: mpsc::Sender<AppEvent>,
+    settings: TraySettings,
+) -> Result<TrayHandle, String> {
     let mut tray = SpeakerTray::new(tx);
-    tray.current_lang = initial_lang;
-    tray.lang_menu_enabled = lang_menu_enabled;
+    tray.current_lang = settings.initial_lang;
+    tray.lang_menu_enabled = settings.lang_menu_enabled;
+    tray.current_mode = settings.initial_mode;
+    tray.current_silence_flush_ms = settings.initial_silence_flush_ms;
+    tray.current_min_speech_rms = settings.initial_min_speech_rms;
     let handle = tray
         .assume_sni_available(true)
         .spawn()
@@ -548,5 +760,75 @@ mod tests {
         let mut tray_tinyasr = SpeakerTray::new(tx);
         tray_tinyasr.lang_menu_enabled = true;
         assert!(has_lang_submenu(&tray_tinyasr));
+    }
+
+    #[test]
+    fn mode_menu_label_e_indice() {
+        assert_eq!(mode_menu_label_and_index("auto_flush"), ("AutoFlush", 0));
+        assert_eq!(mode_menu_label_and_index("batch"), ("Batch", 1));
+        assert_eq!(mode_menu_label_and_index("BATCH"), ("Batch", 1));
+        assert_eq!(mode_menu_label_and_index("unknown"), ("AutoFlush", 0));
+    }
+
+    #[test]
+    fn silence_flush_menu_label_e_indice() {
+        assert_eq!(
+            silence_flush_menu_label_and_index(400),
+            ("400 ms", 0)
+        );
+        assert_eq!(
+            silence_flush_menu_label_and_index(900),
+            ("900 ms", 2)
+        );
+        assert_eq!(
+            silence_flush_menu_label_and_index(1500),
+            ("1500 ms", 4)
+        );
+        assert_eq!(
+            silence_flush_menu_label_and_index(700),
+            ("600 ms", 1)
+        );
+        assert_eq!(
+            silence_flush_menu_label_and_index(1000),
+            ("900 ms", 2)
+        );
+    }
+
+    #[test]
+    fn min_speech_rms_menu_label_e_indice() {
+        assert_eq!(
+            min_speech_rms_menu_label_and_index(0.004),
+            ("0.004 (very sensitive)", 0)
+        );
+        assert_eq!(
+            min_speech_rms_menu_label_and_index(0.010),
+            ("0.010 (balanced)", 2)
+        );
+        assert_eq!(
+            min_speech_rms_menu_label_and_index(0.025),
+            ("0.025 (very noisy)", 4)
+        );
+        assert_eq!(
+            min_speech_rms_menu_label_and_index(0.012),
+            ("0.010 (balanced)", 2)
+        );
+    }
+
+    #[test]
+    fn menu_includes_p1_settings_submenus() {
+        let (tx, _rx) = mpsc::channel();
+        let tray = SpeakerTray::new(tx);
+        let labels: Vec<String> = tray
+            .menu()
+            .into_iter()
+            .filter_map(|item| match item {
+                MenuItem::Submenu(sub) => Some(sub.label.clone()),
+                _ => None,
+            })
+            .collect();
+
+        assert!(labels.iter().any(|l| l.starts_with("Mode:")));
+        assert!(labels.iter().any(|l| l.starts_with("Pause threshold:")));
+        assert!(labels.iter().any(|l| l.starts_with("Mic sensitivity:")));
     }
 }
