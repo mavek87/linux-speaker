@@ -2,7 +2,7 @@
 //!
 //! Exact command: `parakeet-cli -m <model> -ng -t <threads> -np -f <wav>`
 //! (`-ng` = no GPU, 0 MB VRAM; `-np` = no printf progress).
-//! The default backend is `TinyASR` (`src/tinyasr_backend.rs`); see `docs/adr/0002-stt-backend-tinyasr-default.md`.
+//! The default backend is `TinyASR` (`src/tinyasr_backend.rs`); see `docs/architecture/0002-stt-backend-tinyasr-default.md`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

@@ -1,7 +1,7 @@
 //! Pure application state machine.
 //!
 //! No OS integration: only testable transition rules.
-//! See `docs/adr/` and `src/main.rs`.
+//! See `docs/architecture/` and `src/main.rs`.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppState {

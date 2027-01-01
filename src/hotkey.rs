@@ -4,7 +4,7 @@
 //! hotkey press recognition) from OS/hardware glue (`/dev/input`, `sysfs`,
 //! `evdev::Device`).
 //!
-//! See `docs/adr/0004-dynamic-evdev-hotkey-and-tray.md`.
+//! See `docs/architecture/0004-dynamic-evdev-hotkey-and-tray.md`.
 
 use std::fs;
 use std::io;

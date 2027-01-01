@@ -279,6 +279,6 @@ The files touched are disjoint in tasks 11, 13 and 14, allowing parallel executi
 | **13** | Streaming PCM `pw-record --raw` + 44-byte WAV encoder | `src/audio.rs` | - | **DeepSeek V4.1 Flash** | `cargo check && cargo test audio::tests` |
 | **14** | Segment text sanitization (`sanitize_segment_text`) | `src/transcribe.rs` | - | **Local Qwen4** | `cargo check && cargo test transcribe::tests` |
 | **15** | `AutoFlush` pipeline integration (FIFO queue, STT worker, tray, shutdown) | `src/state.rs`, `src/main.rs` | 11, 12, 13, 14 | **Gemini Neon** | `cargo check && cargo test` |
-| **16** | Real smoke test on `mavek-pc` + `config.toml` tuning + docs | `docs/adr/` | 15 | **DeepSeek V4.1 Flash** *(with user testing)* | Real continuous dictation test + `0 MB VRAM` |
+| **16** | Real smoke test on `mavek-pc` + `config.toml` tuning + docs | `docs/architecture/` | 15 | **DeepSeek V4.1 Flash** *(with user testing)* | Real continuous dictation test + `0 MB VRAM` |
 
 > **Note for Task 12 in parallel:** to compile `src/vad.rs` without touching `src/main.rs` before Task 15, the orchestrator can add a single `mod vad;` line to `src/main.rs` when opening Task 12, or delegate the module declaration to Task 12 and state it explicitly in the task card.

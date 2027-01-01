@@ -6,7 +6,7 @@ Repository-specific rules for any AI agent (the general orchestration and workfl
 - Native **Rust** mini-app for Linux (Wayland/X11 + PipeWire, tested on Ubuntu GNOME).
 - Local multilingual voice dictation (IT/EN/ES/PT) on CPU (**0 MB VRAM**): default backend **`TinyASR`** (`feature = "tinyasr"`) with **`tinylid`**, fallback **`parakeet-cli`**.
 - Overview and setup: [README.md](README.md).
-- Architectural decisions: [docs/adr/](docs/adr/).
+- Architectural decisions: [docs/architecture/](docs/architecture/).
 
 ## Project technical constraints
 - **Never** hardcode `/dev/input/eventX`: always use dynamic discovery from `/dev/input` + `/sys/class/input`.
