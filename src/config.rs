@@ -13,6 +13,15 @@ pub enum DictationMode {
     Batch,
 }
 
+impl DictationMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            DictationMode::AutoFlush => "auto_flush",
+            DictationMode::Batch => "batch",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InserterBackend {
     #[default]
@@ -122,6 +131,12 @@ impl Default for VadConfig {
 impl Default for Config {
     fn default() -> Self {
         let models_dir = default_models_dir();
+        let model_path = |name: &str, fallback: &str| {
+            models_dir
+                .as_deref()
+                .map(|d| d.join(name))
+                .unwrap_or_else(|| PathBuf::from(fallback))
+        };
         Self {
             hotkey_code: 70,
             parakeet_bin: PathBuf::from("/opt/WhisperCpp/whisper.cpp/build/bin/parakeet-cli"),
@@ -136,18 +151,9 @@ impl Default for Config {
             ydotool_client_bin: PathBuf::from("ydotool"),
             mode: DictationMode::AutoFlush,
             stt_backend: SttBackend::default(),
-            tinyasr_model_path: models_dir
-                .as_deref()
-                .map(|d| d.join("en-es-it-pt.tzf"))
-                .unwrap_or_else(|| PathBuf::from("/tmp/tinyasr-en-es-it-pt.tzf")),
-            tinyasr_vad_path: models_dir
-                .as_deref()
-                .map(|d| d.join("silero_vad.onnx"))
-                .unwrap_or_else(|| PathBuf::from("/tmp/silero_vad.onnx")),
-            tinyasr_lid_path: models_dir
-                .as_deref()
-                .map(|d| d.join("tinylid.bin"))
-                .unwrap_or_else(|| PathBuf::from("/tmp/tinylid.bin")),
+            tinyasr_model_path: model_path("en-es-it-pt.tzf", "/tmp/tinyasr-en-es-it-pt.tzf"),
+            tinyasr_vad_path: model_path("silero_vad.onnx", "/tmp/silero_vad.onnx"),
+            tinyasr_lid_path: model_path("tinylid.bin", "/tmp/tinylid.bin"),
             tinyasr_lang: String::from("auto"),
             vad: VadConfig::default(),
         }
@@ -202,16 +208,20 @@ pub fn default_config_path() -> Option<PathBuf> {
         .map(|d| d.join("linux-speaker").join("config.toml"))
 }
 
+/// Resolves an explicit config path, falling back to [`default_config_path`].
+fn resolve_config_path(path: Option<&Path>) -> Option<PathBuf> {
+    match path {
+        Some(p) => Some(p.to_path_buf()),
+        None => default_config_path(),
+    }
+}
+
 /// Loads configuration from `path` (or from [`default_config_path`] if `None`).
 /// If the file does not exist (or is unreadable) returns `Config::default()`;
 /// any parsing warnings are logged to stderr.
 pub fn load_config(path: Option<&Path>) -> Config {
-    let resolved = match path {
-        Some(p) => p.to_path_buf(),
-        None => match default_config_path() {
-            Some(p) => p,
-            None => return Config::default(),
-        },
+    let Some(resolved) = resolve_config_path(path) else {
+        return Config::default();
     };
     let content = match std::fs::read_to_string(&resolved) {
         Ok(c) => c,
@@ -279,11 +289,8 @@ pub fn set_config_key_in_toml(content: &str, key: &str, value: &str) -> String {
 /// Persists a raw TOML value (string, integer, float, ...) to the
 /// configuration file without altering other settings.
 pub fn save_config_raw(path: Option<&Path>, key: &str, raw_value: &str) -> Result<(), String> {
-    let resolved = match path {
-        Some(p) => p.to_path_buf(),
-        None => default_config_path()
-            .ok_or_else(|| "failed to determine the config.toml path".to_string())?,
-    };
+    let resolved = resolve_config_path(path)
+        .ok_or_else(|| "failed to determine the config.toml path".to_string())?;
     let existing = match std::fs::read_to_string(&resolved) {
         Ok(c) => c,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -531,21 +538,10 @@ pub fn parse_config_str_with_home(content: &str, home: Option<&str>) -> (Config,
             "noise_floor_alpha" => parse_field(key, value, &mut cfg.vad.noise_floor_alpha, &mut warnings),
             "start_snr_ratio" => parse_field(key, value, &mut cfg.vad.start_snr_ratio, &mut warnings),
             "stop_snr_ratio" => parse_field(key, value, &mut cfg.vad.stop_snr_ratio, &mut warnings),
-            "adaptive_vad" | "vad_debug" => {
-                let parsed = match value {
-                    "true" => true,
-                    "false" => false,
-                    other => {
-                        warnings.push(format!("{key} = '{other}' is not a boolean (expected true/false); using default"));
-                        continue;
-                    }
-                };
-                if key == "adaptive_vad" {
-                    cfg.vad.adaptive_vad = parsed;
-                } else {
-                    cfg.vad.vad_debug = parsed;
-                }
+            "adaptive_vad" => {
+                parse_field(key, value, &mut cfg.vad.adaptive_vad, &mut warnings)
             }
+            "vad_debug" => parse_field(key, value, &mut cfg.vad.vad_debug, &mut warnings),
             other => warnings.push(format!("unknown key '{other}'; ignored")),
         }
     }
