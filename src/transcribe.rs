@@ -100,31 +100,43 @@ fn is_spurious_token(w: &str) -> bool {
 /// (e.g. `"Aaa"`, `"Ahah."`, `"Hahaha"`, `"Ehm..."`, `"Uh"`, `"Hmm"`).
 /// Does not discard real short words (`"ok"`, `"sì"`, `"no"`, `"42"`) or phrases with real words.
 pub fn is_spurious_vocalization(text: &str) -> bool {
-    let tokens: Vec<String> = text
-        .split_whitespace()
-        .map(|w| {
-            w.chars()
+    let mut token = String::new();
+    let mut has_token = false;
+    for raw_token in text.split_whitespace() {
+        token.clear();
+        token.extend(
+            raw_token
+                .chars()
                 .filter(|c| c.is_alphanumeric())
-                .flat_map(|c| c.to_lowercase())
-                .collect::<String>()
-        })
-        .filter(|w| !w.is_empty())
-        .collect();
-
-    !tokens.is_empty() && tokens.iter().all(|t| is_spurious_token(t))
+                .flat_map(|c| c.to_lowercase()),
+        );
+        if token.is_empty() {
+            continue;
+        }
+        has_token = true;
+        if !is_spurious_token(&token) {
+            return false;
+        }
+    }
+    has_token
 }
 
 /// Cleanup of a short segment in AutoFlush mode:
-/// reuses `clean_transcript`, collapses any whitespace sequence into a single
-/// space and discards (`None`) the segment if empty, without alphanumeric characters
+/// collapses any whitespace sequence into a single space directly from the input
+/// and discards (`None`) the segment if empty, without alphanumeric characters
 /// or composed only of spurious vocalizations (isolated coughs/laughs/hesitations).
 /// Capitalization, Italian accents and internal punctuation are preserved.
 pub fn sanitize_segment_text(raw: &str) -> Option<String> {
-    let s = clean_transcript(raw)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if s.is_empty() || !s.chars().any(|c| c.is_alphanumeric()) || is_spurious_vocalization(&s) {
+    let mut s = String::new();
+    let mut has_alphanumeric = false;
+    for token in raw.split_whitespace() {
+        if !s.is_empty() {
+            s.push(' ');
+        }
+        s.push_str(token);
+        has_alphanumeric |= token.chars().any(|c| c.is_alphanumeric());
+    }
+    if s.is_empty() || !has_alphanumeric || is_spurious_vocalization(&s) {
         return None;
     }
     Some(s)
