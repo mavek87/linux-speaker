@@ -163,22 +163,21 @@ fn enqueue_segment(
         return;
     }
 
-    match seg_tx.try_send(wav_path.clone()) {
-        Ok(()) => {
-            let duration_ms = (samples.len() as u64 * 1000) / (sample_rate.max(1) as u64);
-            eprintln!(
-                "[vad] segment #{seq} queued ({duration_ms} ms -> {})",
-                wav_path.display()
-            );
+    if let Err(err) = seg_tx.try_send(wav_path) {
+        match err {
+            mpsc::TrySendError::Full(_) => {
+                eprintln!(
+                    "[vad] FIFO queue full, segment #{seq} dropped to avoid blocking PipeWire"
+                );
+            }
+            mpsc::TrySendError::Disconnected(_) => {}
         }
-        Err(mpsc::TrySendError::Full(_)) => {
-            eprintln!("[vad] FIFO queue full, segment #{seq} dropped to avoid blocking PipeWire");
-            remove_temp_wav(&wav_path);
-        }
-        Err(mpsc::TrySendError::Disconnected(_)) => {
-            remove_temp_wav(&wav_path);
-        }
+        remove_temp_wav(&segment_wav_path(pid, session_id, seq));
+        return;
     }
+
+    let duration_ms = (samples.len() as u64 * 1000) / (sample_rate.max(1) as u64);
+    eprintln!("[vad] segment #{seq} queued ({duration_ms} ms)");
 }
 
 /// Loop of the single FIFO STT worker: guarantees strict transcription order and WAV removal.
@@ -696,17 +695,30 @@ fn handle_language_selected(ctx: &mut AppContext<'_>, lang: String) {
     }
 }
 
+fn persist_setting(
+    ctx: &AppContext<'_>,
+    key: &str,
+    raw_value: &str,
+    message: &str,
+    update_tray: impl FnOnce(&TrayHandle),
+) {
+    eprintln!("[main] {message}");
+    if let Err(err) = config::save_config_raw(ctx.config_path, key, raw_value) {
+        eprintln!("[main] failed to save {key}: {err}");
+    }
+    if let Some(handle) = ctx.tray_handle {
+        update_tray(handle);
+    }
+}
+
 fn handle_mode_selected(ctx: &mut AppContext<'_>, mode_str: String) {
     let parsed = match mode_str.to_ascii_lowercase().as_str() {
-        "auto_flush" | "autoflush" => Some((DictationMode::AutoFlush, "auto_flush")),
-        "batch" => Some((DictationMode::Batch, "batch")),
+        "auto_flush" | "autoflush" => Some(DictationMode::AutoFlush),
+        "batch" => Some(DictationMode::Batch),
         _ => None,
     };
-    let Some((mode, norm)) = parsed else {
-        let current = match ctx.cfg.mode {
-            DictationMode::AutoFlush => "auto_flush",
-            DictationMode::Batch => "batch",
-        };
+    let Some(mode) = parsed else {
+        let current = ctx.cfg.mode.as_str();
         eprintln!("[main] unknown dictation mode '{mode_str}', restoring '{current}'");
         if let Some(handle) = ctx.tray_handle {
             handle.update_mode(current);
@@ -715,13 +727,14 @@ fn handle_mode_selected(ctx: &mut AppContext<'_>, mode_str: String) {
     };
 
     ctx.cfg.mode = mode;
-    eprintln!("[main] dictation mode updated to '{norm}' (applies on next recording)");
-    if let Err(err) = config::save_config_raw(ctx.config_path, "mode", &format!("\"{norm}\"")) {
-        eprintln!("[main] failed to save mode: {err}");
-    }
-    if let Some(handle) = ctx.tray_handle {
-        handle.update_mode(norm);
-    }
+    let norm = mode.as_str();
+    persist_setting(
+        ctx,
+        "mode",
+        &format!("\"{norm}\""),
+        &format!("dictation mode updated to '{norm}' (applies on next recording)"),
+        |handle| handle.update_mode(norm),
+    );
 }
 
 fn handle_silence_flush_selected(ctx: &mut AppContext<'_>, ms: u32) {
@@ -734,14 +747,13 @@ fn handle_silence_flush_selected(ctx: &mut AppContext<'_>, ms: u32) {
     }
 
     ctx.cfg.vad.silence_flush_ms = ms;
-    eprintln!("[main] silence_flush_ms updated to {ms} ms (applies on next recording)");
-    if let Err(err) = config::save_config_raw(ctx.config_path, "silence_flush_ms", &ms.to_string())
-    {
-        eprintln!("[main] failed to save silence_flush_ms: {err}");
-    }
-    if let Some(handle) = ctx.tray_handle {
-        handle.update_silence_flush_ms(ms);
-    }
+    persist_setting(
+        ctx,
+        "silence_flush_ms",
+        &ms.to_string(),
+        &format!("silence_flush_ms updated to {ms} ms (applies on next recording)"),
+        |handle| handle.update_silence_flush_ms(ms),
+    );
 }
 
 fn handle_min_speech_rms_selected(ctx: &mut AppContext<'_>, rms: f32) {
@@ -754,14 +766,13 @@ fn handle_min_speech_rms_selected(ctx: &mut AppContext<'_>, rms: f32) {
     }
 
     ctx.cfg.vad.min_speech_rms = rms;
-    eprintln!("[main] min_speech_rms updated to {rms:.3} (applies on next recording)");
-    if let Err(err) = config::save_config_raw(ctx.config_path, "min_speech_rms", &format!("{rms:.3}"))
-    {
-        eprintln!("[main] failed to save min_speech_rms: {err}");
-    }
-    if let Some(handle) = ctx.tray_handle {
-        handle.update_min_speech_rms(rms);
-    }
+    persist_setting(
+        ctx,
+        "min_speech_rms",
+        &format!("{rms:.3}"),
+        &format!("min_speech_rms updated to {rms:.3} (applies on next recording)"),
+        |handle| handle.update_min_speech_rms(rms),
+    );
 }
 
 fn run() -> Result<(), String> {
@@ -796,10 +807,7 @@ fn run() -> Result<(), String> {
         tray::TraySettings {
             initial_lang: current_lang.clone(),
             lang_menu_enabled,
-            initial_mode: match cfg.mode {
-                DictationMode::AutoFlush => "auto_flush".to_string(),
-                DictationMode::Batch => "batch".to_string(),
-            },
+            initial_mode: cfg.mode.as_str().to_string(),
             initial_silence_flush_ms: cfg.vad.silence_flush_ms,
             initial_min_speech_rms: cfg.vad.min_speech_rms,
         },
@@ -849,7 +857,12 @@ fn run() -> Result<(), String> {
                     handle_transcription_finished(&mut ctx, result)
                 }
                 AppEvent::SessionAborted => {
-                    let _ = ctx.sm.handle(AppEvent::SessionAborted);
+                    transition(
+                        ctx.sm,
+                        ctx.tray_handle,
+                        AppEvent::SessionAborted,
+                        "session aborted",
+                    );
                 }
                 AppEvent::LanguageSelected(lang) => handle_language_selected(&mut ctx, lang),
                 AppEvent::ModeSelected(mode) => handle_mode_selected(&mut ctx, mode),
