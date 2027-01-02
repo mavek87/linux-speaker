@@ -191,10 +191,6 @@ pub const MODE_OPTIONS: &[(&str, &str)] = &[("auto_flush", "AutoFlush"), ("batch
 
 /// Silence flush pause threshold options exposed in the tray submenu.
 pub const SILENCE_FLUSH_OPTIONS: &[(u32, &str)] = &[
-    (200, "200 ms"),
-    (300, "300 ms"),
-    (400, "400 ms"),
-    (500, "500 ms"),
     (600, "600 ms"),
     (700, "700 ms"),
     (800, "800 ms"),
@@ -733,12 +729,12 @@ mod tests {
 
     #[test]
     fn silence_flush_menu_label_e_indice() {
-        assert_eq!(silence_flush_menu_label_and_index(200), ("200 ms", 0));
-        assert_eq!(silence_flush_menu_label_and_index(600), ("600 ms", 4));
-        assert_eq!(silence_flush_menu_label_and_index(1000), ("1000 ms", 8));
-        assert_eq!(silence_flush_menu_label_and_index(150), ("200 ms", 0));
-        assert_eq!(silence_flush_menu_label_and_index(640), ("600 ms", 4));
-        assert_eq!(silence_flush_menu_label_and_index(1200), ("1000 ms", 8));
+        assert_eq!(silence_flush_menu_label_and_index(600), ("600 ms", 0));
+        assert_eq!(silence_flush_menu_label_and_index(800), ("800 ms", 2));
+        assert_eq!(silence_flush_menu_label_and_index(1000), ("1000 ms", 4));
+        assert_eq!(silence_flush_menu_label_and_index(400), ("600 ms", 0));
+        assert_eq!(silence_flush_menu_label_and_index(640), ("600 ms", 0));
+        assert_eq!(silence_flush_menu_label_and_index(1200), ("1000 ms", 4));
     }
 
     #[test]
