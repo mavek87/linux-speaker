@@ -76,14 +76,18 @@ fn point_segment_distance(px: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> f32
     };
     let cx = ax + t * abx;
     let cy = ay + t * aby;
-    ((px - cx).powi(2) + (py - cy).powi(2)).sqrt()
+    let dx = px - cx;
+    let dy = py - cy;
+    (dx * dx + dy * dy).sqrt()
 }
 
 /// Signed distance from the edge of a rounded square centered at the origin (px).
 fn rounded_square_sdf(px: f32, py: f32, half_extent: f32, corner_radius: f32) -> f32 {
     let qx = px.abs() - (half_extent - corner_radius);
     let qy = py.abs() - (half_extent - corner_radius);
-    let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+    let ox = qx.max(0.0);
+    let oy = qy.max(0.0);
+    let outside = (ox * ox + oy * oy).sqrt();
     outside + qx.max(qy).min(0.0) - corner_radius
 }
 
@@ -163,13 +167,23 @@ pub const LANGUAGE_OPTIONS: &[(&str, &str)] = &[
     ("pt", "Português"),
 ];
 
+/// Finds a case-insensitive string option and returns its label and index.
+///
+/// Falls back to the first option when no match is found.
+fn string_option_label_and_index(
+    options: &'static [(&'static str, &'static str)],
+    current: &str,
+) -> (&'static str, usize) {
+    let idx = options
+        .iter()
+        .position(|(code, _)| code.eq_ignore_ascii_case(current))
+        .unwrap_or(0);
+    (options[idx].1, idx)
+}
+
 /// Returns label and selected index for the "Language" submenu.
 pub fn language_menu_label_and_index(current_lang: &str) -> (&'static str, usize) {
-    let idx = LANGUAGE_OPTIONS
-        .iter()
-        .position(|(code, _)| code.eq_ignore_ascii_case(current_lang))
-        .unwrap_or(0);
-    (LANGUAGE_OPTIONS[idx].1, idx)
+    string_option_label_and_index(LANGUAGE_OPTIONS, current_lang)
 }
 
 /// Recording mode options exposed in the "Mode" tray submenu.
@@ -199,11 +213,7 @@ pub const MIN_SPEECH_RMS_OPTIONS: &[(f32, &str)] = &[
 
 /// Returns label and selected index for the "Mode" submenu.
 pub fn mode_menu_label_and_index(current_mode: &str) -> (&'static str, usize) {
-    let idx = MODE_OPTIONS
-        .iter()
-        .position(|(mode, _)| mode.eq_ignore_ascii_case(current_mode))
-        .unwrap_or(0);
-    (MODE_OPTIONS[idx].1, idx)
+    string_option_label_and_index(MODE_OPTIONS, current_mode)
 }
 
 /// Returns label and selected index for the "Pause threshold" submenu.
@@ -262,11 +272,7 @@ impl Default for TraySettings {
 /// `ksni::Tray` implementation for `linux-speaker`.
 pub struct SpeakerTray {
     state: AppState,
-    current_lang: String,
-    lang_menu_enabled: bool,
-    current_mode: String,
-    current_silence_flush_ms: u32,
-    current_min_speech_rms: f32,
+    settings: TraySettings,
     refresh_nonce: u8,
     tx: mpsc::Sender<AppEvent>,
 }
@@ -275,14 +281,41 @@ impl SpeakerTray {
     pub fn new(tx: mpsc::Sender<AppEvent>) -> Self {
         Self {
             state: AppState::Idle,
-            current_lang: "auto".to_string(),
-            lang_menu_enabled: false,
-            current_mode: "auto_flush".to_string(),
-            current_silence_flush_ms: 900,
-            current_min_speech_rms: 0.012,
+            settings: TraySettings::default(),
             refresh_nonce: 0,
             tx,
         }
+    }
+
+    fn radio_submenu<T: Copy + Send + Sync + 'static>(
+        title: &str,
+        current_label: &'static str,
+        selected: usize,
+        options: &'static [(T, &'static str)],
+        apply: fn(&mut SpeakerTray, T),
+    ) -> MenuItem<SpeakerTray> {
+        let radio_items: Vec<RadioItem> = options
+            .iter()
+            .map(|(_, label)| RadioItem {
+                label: (*label).to_string(),
+                ..Default::default()
+            })
+            .collect();
+        Submenu {
+            label: format!("{title}: {current_label}"),
+            submenu: vec![RadioGroup {
+                selected,
+                select: Box::new(move |this: &mut SpeakerTray, idx, _| {
+                    if let Some(&(value, _)) = options.get(idx) {
+                        apply(this, value);
+                    }
+                }),
+                options: radio_items,
+            }
+            .into()],
+            ..Default::default()
+        }
+        .into()
     }
 }
 
@@ -347,120 +380,62 @@ impl ksni::Tray for SpeakerTray {
             .into(),
         ];
 
-        if self.lang_menu_enabled {
-            let (lang_label, selected_idx) = language_menu_label_and_index(&self.current_lang);
-            let options: Vec<RadioItem> = LANGUAGE_OPTIONS
-                .iter()
-                .map(|(_, label)| RadioItem {
-                    label: (*label).to_string(),
-                    ..Default::default()
-                })
-                .collect();
+        if self.settings.lang_menu_enabled {
+            let (lang_label, selected_idx) =
+                language_menu_label_and_index(&self.settings.initial_lang);
             items.push(MenuItem::Separator);
-            items.push(
-                Submenu {
-                    label: format!("Language: {lang_label}"),
-                    submenu: vec![RadioGroup {
-                        selected: selected_idx,
-                        select: Box::new(|this: &mut Self, idx, _| {
-                            if let Some((code, _)) = LANGUAGE_OPTIONS.get(idx) {
-                                this.current_lang = (*code).to_string();
-                                send_event(&this.tx, AppEvent::LanguageSelected((*code).to_string()));
-                            }
-                        }),
-                        options,
-                    }
-                    .into()],
-                    ..Default::default()
-                }
-                .into(),
-            );
+            items.push(Self::radio_submenu(
+                "Language",
+                lang_label,
+                selected_idx,
+                LANGUAGE_OPTIONS,
+                |this, code| {
+                    this.settings.initial_lang = code.to_string();
+                    send_event(&this.tx, AppEvent::LanguageSelected(code.to_string()));
+                },
+            ));
         }
 
         items.push(MenuItem::Separator);
 
-        let (mode_label, mode_selected) = mode_menu_label_and_index(&self.current_mode);
-        let mode_options: Vec<RadioItem> = MODE_OPTIONS
-            .iter()
-            .map(|(_, label)| RadioItem {
-                label: (*label).to_string(),
-                ..Default::default()
-            })
-            .collect();
-        items.push(
-            Submenu {
-                label: format!("Mode: {mode_label}"),
-                submenu: vec![RadioGroup {
-                    selected: mode_selected,
-                    select: Box::new(|this: &mut Self, idx, _| {
-                        if let Some((mode, _)) = MODE_OPTIONS.get(idx) {
-                            this.current_mode = (*mode).to_string();
-                            send_event(&this.tx, AppEvent::ModeSelected((*mode).to_string()));
-                        }
-                    }),
-                    options: mode_options,
-                }
-                .into()],
-                ..Default::default()
-            }
-            .into(),
-        );
+        let (mode_label, mode_selected) =
+            mode_menu_label_and_index(&self.settings.initial_mode);
+        items.push(Self::radio_submenu(
+            "Mode",
+            mode_label,
+            mode_selected,
+            MODE_OPTIONS,
+            |this, mode| {
+                this.settings.initial_mode = mode.to_string();
+                send_event(&this.tx, AppEvent::ModeSelected(mode.to_string()));
+            },
+        ));
 
         let (pause_label, pause_selected) =
-            silence_flush_menu_label_and_index(self.current_silence_flush_ms);
-        let pause_options: Vec<RadioItem> = SILENCE_FLUSH_OPTIONS
-            .iter()
-            .map(|(_, label)| RadioItem {
-                label: (*label).to_string(),
-                ..Default::default()
-            })
-            .collect();
-        items.push(
-            Submenu {
-                label: format!("Pause threshold: {pause_label}"),
-                submenu: vec![RadioGroup {
-                    selected: pause_selected,
-                    select: Box::new(|this: &mut Self, idx, _| {
-                        if let Some((ms, _)) = SILENCE_FLUSH_OPTIONS.get(idx) {
-                            this.current_silence_flush_ms = *ms;
-                            send_event(&this.tx, AppEvent::SilenceFlushSelected(*ms));
-                        }
-                    }),
-                    options: pause_options,
-                }
-                .into()],
-                ..Default::default()
-            }
-            .into(),
-        );
+            silence_flush_menu_label_and_index(self.settings.initial_silence_flush_ms);
+        items.push(Self::radio_submenu(
+            "Pause threshold",
+            pause_label,
+            pause_selected,
+            SILENCE_FLUSH_OPTIONS,
+            |this, ms| {
+                this.settings.initial_silence_flush_ms = ms;
+                send_event(&this.tx, AppEvent::SilenceFlushSelected(ms));
+            },
+        ));
 
         let (rms_label, rms_selected) =
-            min_speech_rms_menu_label_and_index(self.current_min_speech_rms);
-        let rms_options: Vec<RadioItem> = MIN_SPEECH_RMS_OPTIONS
-            .iter()
-            .map(|(_, label)| RadioItem {
-                label: (*label).to_string(),
-                ..Default::default()
-            })
-            .collect();
-        items.push(
-            Submenu {
-                label: format!("Mic sensitivity: {rms_label}"),
-                submenu: vec![RadioGroup {
-                    selected: rms_selected,
-                    select: Box::new(|this: &mut Self, idx, _| {
-                        if let Some((rms, _)) = MIN_SPEECH_RMS_OPTIONS.get(idx) {
-                            this.current_min_speech_rms = *rms;
-                            send_event(&this.tx, AppEvent::MinSpeechRmsSelected(*rms));
-                        }
-                    }),
-                    options: rms_options,
-                }
-                .into()],
-                ..Default::default()
-            }
-            .into(),
-        );
+            min_speech_rms_menu_label_and_index(self.settings.initial_min_speech_rms);
+        items.push(Self::radio_submenu(
+            "Mic sensitivity",
+            rms_label,
+            rms_selected,
+            MIN_SPEECH_RMS_OPTIONS,
+            |this, rms| {
+                this.settings.initial_min_speech_rms = rms;
+                send_event(&this.tx, AppEvent::MinSpeechRmsSelected(rms));
+            },
+        ));
 
         items.push(MenuItem::Separator);
         items.push(
@@ -534,7 +509,7 @@ impl TrayHandle {
     pub fn update_language(&self, lang: &str) {
         let lang = lang.to_string();
         let _ = self.handle.update(|tray| {
-            tray.current_lang = lang;
+            tray.settings.initial_lang = lang;
         });
     }
 
@@ -542,21 +517,21 @@ impl TrayHandle {
     pub fn update_mode(&self, mode: &str) {
         let mode = mode.to_string();
         let _ = self.handle.update(|tray| {
-            tray.current_mode = mode;
+            tray.settings.initial_mode = mode;
         });
     }
 
     /// Updates the pause threshold selected in the tray submenu.
     pub fn update_silence_flush_ms(&self, ms: u32) {
         let _ = self.handle.update(|tray| {
-            tray.current_silence_flush_ms = ms;
+            tray.settings.initial_silence_flush_ms = ms;
         });
     }
 
     /// Updates the mic sensitivity selected in the tray submenu.
     pub fn update_min_speech_rms(&self, rms: f32) {
         let _ = self.handle.update(|tray| {
-            tray.current_min_speech_rms = rms;
+            tray.settings.initial_min_speech_rms = rms;
         });
     }
 
@@ -577,11 +552,7 @@ pub fn spawn_tray_with_settings(
     settings: TraySettings,
 ) -> Result<TrayHandle, String> {
     let mut tray = SpeakerTray::new(tx);
-    tray.current_lang = settings.initial_lang;
-    tray.lang_menu_enabled = settings.lang_menu_enabled;
-    tray.current_mode = settings.initial_mode;
-    tray.current_silence_flush_ms = settings.initial_silence_flush_ms;
-    tray.current_min_speech_rms = settings.initial_min_speech_rms;
+    tray.settings = settings;
     let handle = tray
         .assume_sni_available(true)
         .spawn()
@@ -748,7 +719,7 @@ mod tests {
 
         // TinyAsr case (lang_menu_enabled = true): Language submenu present.
         let mut tray_tinyasr = SpeakerTray::new(tx);
-        tray_tinyasr.lang_menu_enabled = true;
+        tray_tinyasr.settings.lang_menu_enabled = true;
         assert!(has_lang_submenu(&tray_tinyasr));
     }
 
